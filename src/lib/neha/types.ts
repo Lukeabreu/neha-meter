@@ -50,4 +50,5 @@ export interface NehaSnapshot {
   total_dps: number;
   players: NehaPlayerSnapshot[];
   local_player: string | null;
+  ended: boolean;
 }

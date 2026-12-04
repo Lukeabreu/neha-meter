@@ -1,4 +1,5 @@
 mod combat;
+mod encounter;
 mod live;
 mod logging;
 
@@ -9,11 +10,12 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use encounter::Encounter;
 use neha_core::{
-    CombatEvent, EncounterOrigin, EncounterSnapshot, HitPosition, Meter, Player, Skill, TargetKind,
+    CombatEvent, EncounterOrigin, EncounterSnapshot, HitPosition, Player, Skill, TargetKind,
 };
 use serde::Serialize;
 use tauri::{
@@ -33,7 +35,7 @@ const DEMO_LOCAL_PLAYER: &str = "Neha";
 const FEED_MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 struct AppState {
-    meter: Mutex<Meter>,
+    encounter: Mutex<Encounter>,
     local_player: Mutex<Option<String>>,
     paused: AtomicBool,
     generation: AtomicU64,
@@ -43,30 +45,33 @@ impl AppState {
     fn new(origin: EncounterOrigin) -> Self {
         let local_player = (origin == EncounterOrigin::Demo).then(|| DEMO_LOCAL_PLAYER.to_owned());
         Self {
-            meter: Mutex::new(Meter::new(origin)),
+            encounter: Mutex::new(Encounter::new(origin)),
             local_player: Mutex::new(local_player),
             paused: AtomicBool::new(false),
             generation: AtomicU64::new(0),
         }
     }
 
-    fn update(&self, snapshot: EncounterSnapshot) -> MeterUpdate {
+    fn update(&self, encounter: &Encounter) -> MeterUpdate {
         MeterUpdate {
-            snapshot,
+            snapshot: encounter.snapshot(now_ms()),
             local_player: self
                 .local_player
                 .lock()
                 .map_or(None, |local_player| local_player.clone()),
+            ended: encounter.ended(),
         }
     }
 }
 
-/// What the frontend receives: the encounter plus the name its "you" row is matched by.
+/// What the frontend receives: the encounter, the name its "you" row is matched by, and
+/// whether the fight is over, which is what stops the windows' clocks.
 #[derive(Debug, Clone, Serialize)]
 struct MeterUpdate {
     #[serde(flatten)]
     snapshot: EncounterSnapshot,
     local_player: Option<String>,
+    ended: bool,
 }
 
 #[derive(Debug)]
@@ -184,9 +189,9 @@ fn get_snapshot(state: tauri::State<'_, AppState>) -> Result<MeterUpdate, String
     logging::command_result(
         "get_snapshot",
         state
-            .meter
+            .encounter
             .lock()
-            .map(|meter| state.update(meter.snapshot(now_ms())))
+            .map(|encounter| state.update(&encounter))
             .map_err(|error| error.to_string()),
     )
 }
@@ -196,12 +201,12 @@ fn reset_meter(state: tauri::State<'_, AppState>) -> Result<MeterUpdate, String>
     let snapshot = logging::command_result(
         "reset_meter",
         state
-            .meter
+            .encounter
             .lock()
             .map_err(|error| error.to_string())
-            .map(|mut meter| {
-                meter.reset();
-                state.update(meter.snapshot(now_ms()))
+            .map(|mut encounter| {
+                encounter.reset();
+                state.update(&encounter)
             }),
     )?;
     let generation = state.generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -475,7 +480,7 @@ fn start_demo(app: AppHandle) {
             }
 
             let snapshot = {
-                let Ok(mut meter) = state.meter.lock() else {
+                let Ok(mut encounter) = state.encounter.lock() else {
                     if !lock_poisoned {
                         log::error!("demo feed: meter lock is poisoned, feed stopped");
                     }
@@ -483,9 +488,9 @@ fn start_demo(app: AppHandle) {
                     continue;
                 };
                 for event in demo.next_events() {
-                    meter.apply(event);
+                    encounter.apply(event);
                 }
-                state.update(meter.snapshot(now_ms()))
+                state.update(&encounter)
             };
             let emitted = app.emit("encounter-update", snapshot);
             // Emit failures repeat every tick, so only the transitions are logged.
@@ -507,49 +512,120 @@ fn start_feed(app: AppHandle, incoming: mpsc::Receiver<combat::FeedMessage>) {
         .name("neha-feed".to_owned())
         .spawn(move || {
             let mut emit_failing = false;
-            let mut applied: u64 = 0;
             log::info!("combat feed started");
-            while let Ok(first) = incoming.recv() {
-                let state = app.state::<AppState>();
-                let mut events = Vec::new();
-                for message in std::iter::once(first).chain(incoming.try_iter()) {
-                    match message {
-                        combat::FeedMessage::Events(batch) => events.extend(batch),
-                        combat::FeedMessage::LocalPlayer(name) => {
-                            if let Ok(mut local_player) = state.local_player.lock() {
-                                *local_player = Some(name);
-                            }
-                        }
+            let applied = run_feed(
+                &app.state::<AppState>(),
+                &incoming,
+                encounter::IDLE,
+                FEED_MIN_INTERVAL,
+                |update| {
+                    let emitted = app.emit("encounter-update", update);
+                    match (&emitted, emit_failing) {
+                        (Err(error), false) => log::warn!("combat feed: emit failed: {error}"),
+                        (Ok(()), true) => log::info!("combat feed: emit recovered"),
+                        _ => {}
                     }
-                }
-                if state.paused.load(Ordering::Relaxed) {
-                    continue;
-                }
-                let snapshot = {
-                    let Ok(mut meter) = state.meter.lock() else {
-                        log::error!("combat feed: meter lock is poisoned, feed stopped");
-                        return;
-                    };
-                    applied += events.len() as u64;
-                    for event in events {
-                        meter.apply(event);
-                    }
-                    state.update(meter.snapshot(now_ms()))
-                };
-                let emitted = app.emit("encounter-update", snapshot);
-                match (&emitted, emit_failing) {
-                    (Err(error), false) => log::warn!("combat feed: emit failed: {error}"),
-                    (Ok(()), true) => log::info!("combat feed: emit recovered"),
-                    _ => {}
-                }
-                emit_failing = emitted.is_err();
-                thread::sleep(FEED_MIN_INTERVAL);
-            }
+                    emit_failing = emitted.is_err();
+                },
+            );
             log::info!("combat feed: capture ended, events applied={applied}");
         });
     if let Err(error) = spawned {
         log::error!("combat feed: thread did not start: {error}");
     }
+}
+
+/// Applies what the capture decodes until the capture goes away, handing `emit` every
+/// state the windows should show. Returns how many hits were counted.
+fn run_feed(
+    state: &AppState,
+    incoming: &mpsc::Receiver<combat::FeedMessage>,
+    idle: Duration,
+    min_interval: Duration,
+    mut emit: impl FnMut(MeterUpdate),
+) -> u64 {
+    let mut applied: u64 = 0;
+    let mut quiet_at: Option<Instant> = None;
+    loop {
+        let received = match quiet_at {
+            Some(deadline) => {
+                incoming.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            }
+            None => incoming
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        let first = match received {
+            Ok(first) => first,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                quiet_at = None;
+                if let Some(update) = end_encounter(state) {
+                    log::info!("combat feed: encounter ended after {idle:?} without a hit");
+                    emit(update);
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+
+        let mut events = Vec::new();
+        for message in std::iter::once(first).chain(incoming.try_iter()) {
+            match message {
+                combat::FeedMessage::Events(batch) => events.extend(batch),
+                combat::FeedMessage::LocalPlayer(name) => {
+                    if let Ok(mut local_player) = state.local_player.lock() {
+                        *local_player = Some(name);
+                    }
+                }
+            }
+        }
+        if !events.is_empty() {
+            quiet_at = Some(Instant::now() + idle);
+        }
+        // Hits dropped by a pause still show the fight is going on, so they are observed
+        // either way and only the counting is skipped.
+        let paused = state.paused.load(Ordering::Relaxed);
+        let mut updates = Vec::new();
+        {
+            let Ok(mut encounter) = state.encounter.lock() else {
+                log::error!("combat feed: meter lock is poisoned, feed stopped");
+                return applied;
+            };
+            for event in events {
+                if encounter.observe(event.timestamp_ms) {
+                    log::info!("combat feed: new encounter, previous one cleared");
+                    // The windows restart their clocks on the idle-to-active change, so
+                    // they are shown the cleared meter before the first new hit.
+                    updates.push(state.update(&encounter));
+                }
+                if !paused {
+                    encounter.apply(event);
+                    applied += 1;
+                }
+            }
+            if !paused {
+                updates.push(state.update(&encounter));
+            }
+        }
+        if updates.is_empty() {
+            continue;
+        }
+        for update in updates {
+            emit(update);
+        }
+        thread::sleep(min_interval);
+    }
+    // No hit can follow a capture that is gone, so there is nothing to wait for.
+    if let Some(update) = end_encounter(state) {
+        log::info!("combat feed: encounter ended with the capture");
+        emit(update);
+    }
+    applied
+}
+
+fn end_encounter(state: &AppState) -> Option<MeterUpdate> {
+    let mut encounter = state.encounter.lock().ok()?;
+    encounter.end().then(|| state.update(&encounter))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -620,4 +696,142 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running neha-meter");
+}
+
+#[cfg(test)]
+mod tests {
+    use neha_core::MeterStatus;
+
+    use super::*;
+
+    const NEVER: Duration = Duration::from_secs(3_600);
+    const SOON: Duration = Duration::from_millis(30);
+
+    fn hit(timestamp_ms: u64, damage: u64) -> combat::FeedMessage {
+        let [player, ..] = demo_players();
+        let [skill, ..] = demo_skills();
+        combat::FeedMessage::Events(vec![CombatEvent {
+            damage,
+            ..demo_damage(timestamp_ms, player, skill, 1)
+        }])
+    }
+
+    /// (status, total damage, ended) of each update, in the order the windows get them.
+    fn feed(
+        state: &AppState,
+        idle: Duration,
+        send: impl FnOnce(mpsc::Sender<combat::FeedMessage>, mpsc::Receiver<bool>) + Send,
+    ) -> Vec<(MeterStatus, u64, bool)> {
+        let (sender, incoming) = mpsc::channel();
+        let (ended, seen_ended) = mpsc::channel();
+        let mut updates = Vec::new();
+        thread::scope(|scope| {
+            scope.spawn(move || send(sender, seen_ended));
+            run_feed(state, &incoming, idle, Duration::ZERO, |update| {
+                let _ = ended.send(update.ended);
+                updates.push((
+                    update.snapshot.status,
+                    update.snapshot.total_damage,
+                    update.ended,
+                ));
+            });
+        });
+        updates
+    }
+
+    fn wait_for_end(seen_ended: &mpsc::Receiver<bool>) {
+        while !seen_ended.recv().expect("the feed ended the encounter") {}
+    }
+
+    #[test]
+    fn quiet_spell_ends_the_encounter_and_the_next_hit_starts_another() {
+        let state = AppState::new(EncounterOrigin::Live);
+        let updates = feed(&state, SOON, |sender, seen_ended| {
+            sender.send(hit(1_000, 100)).unwrap();
+            wait_for_end(&seen_ended);
+            sender.send(hit(2_000, 7)).unwrap();
+            wait_for_end(&seen_ended);
+        });
+
+        assert_eq!(
+            updates,
+            [
+                (MeterStatus::Active, 100, false),
+                (MeterStatus::Active, 100, true),
+                (MeterStatus::Idle, 0, false),
+                (MeterStatus::Active, 7, false),
+                (MeterStatus::Active, 7, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn capture_that_goes_away_ends_the_encounter_without_waiting() {
+        let state = AppState::new(EncounterOrigin::Replay);
+        let updates = feed(&state, NEVER, |sender, _| {
+            sender.send(hit(1_000, 100)).unwrap();
+        });
+
+        assert_eq!(
+            updates,
+            [
+                (MeterStatus::Active, 100, false),
+                (MeterStatus::Active, 100, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn timestamps_split_encounters_that_arrive_in_one_burst() {
+        let state = AppState::new(EncounterOrigin::Replay);
+        let (sender, incoming) = mpsc::channel();
+        sender.send(hit(1_000, 100)).unwrap();
+        sender.send(hit(1_000 + 60_000, 7)).unwrap();
+        sender.send(hit(1_500 + 60_000, 8)).unwrap();
+        drop(sender);
+
+        let mut updates = Vec::new();
+        run_feed(&state, &incoming, NEVER, Duration::ZERO, |update| {
+            updates.push(update)
+        });
+
+        let seen: Vec<_> = updates
+            .iter()
+            .map(|update| (update.snapshot.total_damage, update.ended))
+            .collect();
+        assert_eq!(seen, [(0, false), (15, false), (15, true)]);
+        assert_eq!(updates[2].snapshot.duration_ms, 500);
+    }
+
+    #[test]
+    fn paused_meter_counts_nothing_and_has_nothing_to_end() {
+        let state = AppState::new(EncounterOrigin::Live);
+        state.paused.store(true, Ordering::Relaxed);
+        let (sender, incoming) = mpsc::channel();
+        sender.send(hit(1_000, 100)).unwrap();
+        drop(sender);
+
+        let mut updates = Vec::new();
+        let applied = run_feed(&state, &incoming, NEVER, Duration::ZERO, |update| {
+            updates.push(update)
+        });
+
+        assert_eq!(applied, 0);
+        assert!(updates.is_empty());
+    }
+
+    #[test]
+    fn manual_reset_reopens_an_ended_encounter() {
+        let state = AppState::new(EncounterOrigin::Live);
+        let (sender, incoming) = mpsc::channel();
+        sender.send(hit(1_000, 100)).unwrap();
+        drop(sender);
+        run_feed(&state, &incoming, NEVER, Duration::ZERO, |_| {});
+        assert!(state.encounter.lock().unwrap().ended());
+
+        state.encounter.lock().unwrap().reset();
+        let update = state.update(&state.encounter.lock().unwrap());
+        assert_eq!(update.snapshot.status, MeterStatus::Idle);
+        assert!(!update.ended);
+    }
 }

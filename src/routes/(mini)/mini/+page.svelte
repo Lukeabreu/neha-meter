@@ -65,6 +65,8 @@
 
     handle = await onRaidStart(() => {
       clearTimeout(zoneTimeout);
+      // The clock stood still since the previous fight ended.
+      time = +Date.now();
       misc.raidInProgress = true;
       // The meter clears itself when a raid starts, which would also drop the snapshot
       // that announced the start; without a steady event stream nothing would restore it.
@@ -144,7 +146,9 @@
 
   $effect(() => {
     if (enc.encounter && enc.encounter.fightStart) {
-      enc.duration = time - enc.encounter.fightStart;
+      // Outside a running fight the clock stays at the last hit instead of following the wall clock.
+      const end = misc.raidInProgress ? time : enc.encounter.lastCombatPacket;
+      enc.duration = end - enc.encounter.fightStart;
     } else {
       enc.duration = 0;
     }
