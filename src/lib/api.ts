@@ -277,9 +277,21 @@ export const onIdentityUpdate = (handler: (event: IdentityEvent) => void) =>
     })
   );
 
+// The backend only emits when a hit arrives, so a window that loads between hits (or after
+// a replay finished) asks for the current state once.
+const listenSnapshots = async (handler: (snapshot: NehaSnapshot) => void) => {
+  const unlisten = await listen<NehaSnapshot>("encounter-update", (event) => handler(event.payload));
+  invoke<NehaSnapshot>("get_snapshot")
+    .then((snapshot) => {
+      if (snapshot.status === "active") handler(snapshot);
+    })
+    .catch((error) => console.warn("get_snapshot failed", error));
+  return unlisten;
+};
+
 export const onEncounterUpdate = (handler: (event: EncounterEvent) => void) =>
-  listen<NehaSnapshot>("encounter-update", (event) => {
-    handler({ event: "encounter-update", payload: toUpstreamEncounter(event.payload) });
+  listenSnapshots((snapshot) => {
+    handler({ event: "encounter-update", payload: toUpstreamEncounter(snapshot) });
   });
 
 export const onPartyUpdate = (handler: (event: PartyEvent) => void) => listen("party-update", handler);
@@ -292,8 +304,8 @@ export const onZoneChange = (handler: (event: ZoneChangeEvent) => void) => liste
 // mid-fight still learns the encounter is running and advances its timer.
 export const onRaidStart = (handler: () => void) => {
   let active = false;
-  return listen<NehaSnapshot>("encounter-update", (event) => {
-    const nowActive = event.payload.status === "active";
+  return listenSnapshots((snapshot) => {
+    const nowActive = snapshot.status === "active";
     if (nowActive && !active) handler();
     active = nowActive;
   });

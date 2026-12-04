@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
 
   import {
     ninevehStateRequest,
@@ -54,9 +54,11 @@
   async function listenEvents() {
     let handles: Array<UnlistenFn> = [];
 
+    let latestEncounter: EncounterEvent["payload"] | undefined;
     let handle = await onEncounterUpdate((event) => {
       if (settings.app.general.mini) {
-        enc.encounter = event.payload;
+        latestEncounter = event.payload;
+        enc.encounter = latestEncounter;
       }
     });
     handles.push(handle);
@@ -64,6 +66,13 @@
     handle = await onRaidStart(() => {
       clearTimeout(zoneTimeout);
       misc.raidInProgress = true;
+      // The meter clears itself when a raid starts, which would also drop the snapshot
+      // that announced the start; without a steady event stream nothing would restore it.
+      void tick().then(() => {
+        if (settings.app.general.mini && latestEncounter) {
+          enc.encounter = latestEncounter;
+        }
+      });
     });
     handles.push(handle);
 

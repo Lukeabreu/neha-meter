@@ -17,9 +17,18 @@ export const aion2Classes: Aion2ClassDefinition[] = [
   { id: 19, name: "Fighter", icon: "fighter", color: "#D88B45" }
 ];
 
+// The upstream meter hides players whose class id is 0, so an actor whose class is not
+// known yet still needs a non-zero id to get a row.
+export const unknownAion2Class: Aion2ClassDefinition = {
+  id: 1,
+  name: "Unknown",
+  icon: "unknown",
+  color: "#8A8FA3"
+};
+
 export const aion2ClassById = new Map(aion2Classes.map((definition) => [definition.id, definition]));
 export const aion2ClassByName = new Map(aion2Classes.map((definition) => [definition.name, definition]));
 
 export const defaultAion2ClassColors = Object.fromEntries(
-  aion2Classes.map((definition) => [definition.name, definition.color])
+  [...aion2Classes, unknownAion2Class].map((definition) => [definition.name, definition.color])
 );

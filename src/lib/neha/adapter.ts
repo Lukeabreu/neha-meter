@@ -5,6 +5,7 @@ import {
   type Skill,
   type SkillStats
 } from "#lib/types.ts";
+import { unknownAion2Class } from "./classes";
 import type { NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
 
 function skillStats(player: NehaPlayerSnapshot): SkillStats {
@@ -59,7 +60,7 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
     name: player.player.name,
     characterId: String(player.player.id),
     entityType: EntityType.PLAYER,
-    classId: player.player.class_id ?? 0,
+    classId: player.player.class_id ?? unknownAion2Class.id,
     class: player.player.class_name,
     gearScore: 0,
     currentHp: 0,
@@ -112,7 +113,7 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
   return {
     lastCombatPacket: (snapshot.started_at_ms ?? 0) + snapshot.duration_ms,
     fightStart: snapshot.started_at_ms ?? 0,
-    localPlayer: snapshot.origin === "demo" ? "Neha" : "",
+    localPlayer: snapshot.local_player ?? "",
     entities,
     currentBossName: "",
     currentBoss: null,

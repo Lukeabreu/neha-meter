@@ -1,3 +1,4 @@
+mod combat;
 mod live;
 mod logging;
 
@@ -5,13 +6,16 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use neha_core::{
     CombatEvent, EncounterOrigin, EncounterSnapshot, HitPosition, Meter, Player, Skill, TargetKind,
 };
+use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewWindow, WindowEvent,
     menu::{CheckMenuItem, Menu, MenuItem},
@@ -23,21 +27,46 @@ const LOGS_WINDOW: &str = "logs";
 const MINI_METER_SIZE: (f64, f64) = (1280.0, 200.0);
 const DEMO_TICK_MS: u64 = 200;
 const DEMO_HEARTBEAT_TICKS: u64 = 150;
+const DEMO_LOCAL_PLAYER: &str = "Neha";
+// Bursts of hits are folded into one snapshot per interval; the first hit after a quiet
+// spell is still emitted at once.
+const FEED_MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 struct AppState {
     meter: Mutex<Meter>,
+    local_player: Mutex<Option<String>>,
     paused: AtomicBool,
     generation: AtomicU64,
 }
 
 impl AppState {
     fn new(origin: EncounterOrigin) -> Self {
+        let local_player = (origin == EncounterOrigin::Demo).then(|| DEMO_LOCAL_PLAYER.to_owned());
         Self {
             meter: Mutex::new(Meter::new(origin)),
+            local_player: Mutex::new(local_player),
             paused: AtomicBool::new(false),
             generation: AtomicU64::new(0),
         }
     }
+
+    fn update(&self, snapshot: EncounterSnapshot) -> MeterUpdate {
+        MeterUpdate {
+            snapshot,
+            local_player: self
+                .local_player
+                .lock()
+                .map_or(None, |local_player| local_player.clone()),
+        }
+    }
+}
+
+/// What the frontend receives: the encounter plus the name its "you" row is matched by.
+#[derive(Debug, Clone, Serialize)]
+struct MeterUpdate {
+    #[serde(flatten)]
+    snapshot: EncounterSnapshot,
+    local_player: Option<String>,
 }
 
 #[derive(Debug)]
@@ -76,7 +105,7 @@ fn demo_players() -> [Player; 4] {
     [
         Player {
             id: 1,
-            name: "Neha".to_owned(),
+            name: DEMO_LOCAL_PLAYER.to_owned(),
             class_id: Some(15),
             class_name: "Sorcerer".to_owned(),
         },
@@ -151,19 +180,19 @@ fn now_ms() -> u64 {
 }
 
 #[tauri::command]
-fn get_snapshot(state: tauri::State<'_, AppState>) -> Result<EncounterSnapshot, String> {
+fn get_snapshot(state: tauri::State<'_, AppState>) -> Result<MeterUpdate, String> {
     logging::command_result(
         "get_snapshot",
         state
             .meter
             .lock()
-            .map(|meter| meter.snapshot(now_ms()))
+            .map(|meter| state.update(meter.snapshot(now_ms())))
             .map_err(|error| error.to_string()),
     )
 }
 
 #[tauri::command]
-fn reset_meter(state: tauri::State<'_, AppState>) -> Result<EncounterSnapshot, String> {
+fn reset_meter(state: tauri::State<'_, AppState>) -> Result<MeterUpdate, String> {
     let snapshot = logging::command_result(
         "reset_meter",
         state
@@ -172,7 +201,7 @@ fn reset_meter(state: tauri::State<'_, AppState>) -> Result<EncounterSnapshot, S
             .map_err(|error| error.to_string())
             .map(|mut meter| {
                 meter.reset();
-                meter.snapshot(now_ms())
+                state.update(meter.snapshot(now_ms()))
             }),
     )?;
     let generation = state.generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -439,7 +468,7 @@ fn start_demo(app: AppHandle) {
                 for event in demo.next_events() {
                     meter.apply(event);
                 }
-                meter.snapshot(now_ms())
+                state.update(meter.snapshot(now_ms()))
             };
             let emitted = app.emit("encounter-update", snapshot);
             // Emit failures repeat every tick, so only the transitions are logged.
@@ -456,6 +485,56 @@ fn start_demo(app: AppHandle) {
     });
 }
 
+fn start_feed(app: AppHandle, incoming: mpsc::Receiver<combat::FeedMessage>) {
+    let spawned = thread::Builder::new()
+        .name("neha-feed".to_owned())
+        .spawn(move || {
+            let mut emit_failing = false;
+            let mut applied: u64 = 0;
+            log::info!("combat feed started");
+            while let Ok(first) = incoming.recv() {
+                let state = app.state::<AppState>();
+                let mut events = Vec::new();
+                for message in std::iter::once(first).chain(incoming.try_iter()) {
+                    match message {
+                        combat::FeedMessage::Events(batch) => events.extend(batch),
+                        combat::FeedMessage::LocalPlayer(name) => {
+                            if let Ok(mut local_player) = state.local_player.lock() {
+                                *local_player = Some(name);
+                            }
+                        }
+                    }
+                }
+                if state.paused.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let snapshot = {
+                    let Ok(mut meter) = state.meter.lock() else {
+                        log::error!("combat feed: meter lock is poisoned, feed stopped");
+                        return;
+                    };
+                    applied += events.len() as u64;
+                    for event in events {
+                        meter.apply(event);
+                    }
+                    state.update(meter.snapshot(now_ms()))
+                };
+                let emitted = app.emit("encounter-update", snapshot);
+                match (&emitted, emit_failing) {
+                    (Err(error), false) => log::warn!("combat feed: emit failed: {error}"),
+                    (Ok(()), true) => log::info!("combat feed: emit recovered"),
+                    _ => {}
+                }
+                emit_failing = emitted.is_err();
+                thread::sleep(FEED_MIN_INTERVAL);
+            }
+            log::info!("combat feed: capture ended, events applied={applied}");
+        });
+    if let Err(error) = spawned {
+        log::error!("combat feed: thread did not start: {error}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     logging::install_panic_hook();
@@ -464,10 +543,13 @@ pub fn run() {
         .setup(|app| {
             logging::log_startup(app);
             let record = Arc::new(AtomicBool::new(false));
-            let mode = live::start(app.path().app_log_dir()?, record.clone());
+            // The capture thread may decode events before the meter state exists, so
+            // they wait in the channel until the feed thread starts.
+            let (events, incoming) = mpsc::channel();
+            let mode = live::start(app.path().app_log_dir()?, record.clone(), events);
             let origin = match &mode {
                 live::Mode::Live => {
-                    log::info!("data source: live capture, combat decoding is not implemented yet");
+                    log::info!("data source: live capture");
                     EncounterOrigin::Live
                 }
                 live::Mode::Replay(path) => {
@@ -483,6 +565,8 @@ pub fn run() {
             build_tray(app, &mode, record)?;
             if matches!(mode, live::Mode::Demo(_)) {
                 start_demo(app.handle().clone());
+            } else {
+                start_feed(app.handle().clone(), incoming);
             }
             Ok(())
         })
