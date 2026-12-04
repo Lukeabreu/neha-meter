@@ -1,5 +1,5 @@
-//! Capture diagnostics: reassembles and frames inbound TCP flows, logs opcode statistics
-//! and optionally records the raw segments. No combat event is decoded here yet.
+//! Reassembles and frames inbound TCP flows, decodes the combat frames of game flows
+//! into meter events, logs opcode statistics and optionally records the raw segments.
 
 use std::{
     collections::HashMap,
@@ -16,7 +16,9 @@ use std::{
 };
 
 use neha_capture::{CaptureError, CapturedSegment, FlowKey, PacketSource, TraceSource};
-use neha_protocol::{SessionDecoder, SessionEvent};
+use neha_protocol::{CombatRecord, GameFrame, SessionDecoder, SessionEvent, decode_frame};
+
+use crate::combat::{CombatFeed, FeedMessage};
 
 const TRACE_ENV: &str = "NEHA_TRACE";
 #[cfg(windows)]
@@ -36,6 +38,17 @@ const KNOWN_OPCODES: [[u8; 2]; 8] = [
     [0x04, 0x8D],
     [0x00, 0x8D],
 ];
+// The opcodes the decoder has a layout for. One of these producing no record means the
+// layout did not match, which is what decoder work needs to see.
+const DECODED_OPCODES: [[u8; 2]; 5] = [
+    [0x04, 0x38],
+    [0x05, 0x38],
+    [0x33, 0x36],
+    [0x44, 0x36],
+    [0x45, 0x36],
+];
+const UNDECODED_LOGGED_PER_OPCODE: u32 = 16;
+const UNDECODED_LOGGED_BYTES: usize = 96;
 const MAX_FLOWS: usize = 512;
 const STALE_FLOW_MS: u64 = 60_000;
 const REPORT_INTERVAL_MS: u64 = 10_000;
@@ -63,8 +76,15 @@ impl Mode {
 }
 
 /// Starts the capture thread and reports which data source the app ended up with.
-pub fn start(recording_dir: PathBuf, record: Arc<AtomicBool>) -> Mode {
-    let tracker = FlowTracker::new(Recorder::new(recording_dir, record));
+pub fn start(
+    recording_dir: PathBuf,
+    record: Arc<AtomicBool>,
+    events: mpsc::Sender<FeedMessage>,
+) -> Mode {
+    let tracker = FlowTracker::new(
+        Recorder::new(recording_dir, record),
+        CombatFeed::new(events),
+    );
 
     if let Some(path) = std::env::var_os(TRACE_ENV).map(PathBuf::from) {
         let trace = path.clone();
@@ -172,6 +192,11 @@ struct FlowState {
     gaps: u64,
     recorded_bytes: u64,
     opcodes: HashMap<[u8; 2], OpcodeStats>,
+    records: u64,
+    undecoded: HashMap<[u8; 2], u32>,
+    // Records decoded before the flow counted as game traffic. A record implies a known
+    // opcode, so this only ever holds the first few frames of a flow.
+    pending: Vec<(u64, CombatRecord)>,
     changed: bool,
     last_seen_ms: u64,
 }
@@ -189,6 +214,9 @@ impl FlowState {
             gaps: 0,
             recorded_bytes: 0,
             opcodes: HashMap::new(),
+            records: 0,
+            undecoded: HashMap::new(),
+            pending: Vec::new(),
             changed: false,
             last_seen_ms: 0,
         }
@@ -220,6 +248,29 @@ impl FlowState {
             });
     }
 
+    fn decode(&mut self, frame: &GameFrame, timestamp_ms: u64) -> Vec<(u64, CombatRecord)> {
+        let records = decode_frame(frame);
+        self.records += records.len() as u64;
+        if records.is_empty() && DECODED_OPCODES.contains(&frame.opcode) {
+            let seen = self.undecoded.entry(frame.opcode).or_default();
+            *seen += 1;
+            if *seen <= UNDECODED_LOGGED_PER_OPCODE {
+                let shown = &frame.payload[..frame.payload.len().min(UNDECODED_LOGGED_BYTES)];
+                let hex: String = shown.iter().map(|byte| format!("{byte:02X}")).collect();
+                log::debug!(
+                    "capture: undecoded {:02X}{:02X} len={} payload={hex}",
+                    frame.opcode[0],
+                    frame.opcode[1],
+                    frame.payload.len()
+                );
+            }
+        }
+        records
+            .into_iter()
+            .map(|record| (timestamp_ms, record))
+            .collect()
+    }
+
     fn describe(&self, flow: FlowKey) -> String {
         let mut opcodes: Vec<_> = self.opcodes.iter().collect();
         opcodes.sort_by(|left, right| right.1.count.cmp(&left.1.count).then(left.0.cmp(right.0)));
@@ -234,7 +285,7 @@ impl FlowState {
             })
             .collect();
         format!(
-            "{} -> :{} status={:?} segments={} bytes={} frames={} gaps={} distinct_opcodes={} top=[{}]",
+            "{} -> :{} status={:?} segments={} bytes={} frames={} gaps={} records={} undecoded={} distinct_opcodes={} top=[{}]",
             flow.source,
             flow.destination.port(),
             self.status,
@@ -242,6 +293,8 @@ impl FlowState {
             self.bytes,
             self.frames,
             self.gaps,
+            self.records,
+            self.undecoded.values().sum::<u32>(),
             self.opcodes.len(),
             listed.join(" ")
         )
@@ -257,14 +310,16 @@ fn looks_like_tls(payload: &[u8]) -> bool {
 struct FlowTracker {
     flows: HashMap<FlowKey, FlowState>,
     recorder: Recorder,
+    feed: CombatFeed,
     last_report_ms: u64,
 }
 
 impl FlowTracker {
-    fn new(recorder: Recorder) -> Self {
+    fn new(recorder: Recorder, feed: CombatFeed) -> Self {
         Self {
             flows: HashMap::new(),
             recorder,
+            feed,
             last_report_ms: 0,
         }
     }
@@ -291,6 +346,7 @@ impl FlowTracker {
         }
 
         let mut stop_decoding = None;
+        let mut decoded = Vec::new();
         if state.segments == 1 && looks_like_tls(&segment.payload) {
             state.status = FlowStatus::Tls;
             state.decoder = None;
@@ -302,6 +358,7 @@ impl FlowTracker {
                         match event {
                             SessionEvent::Frame { frame, .. } => {
                                 state.count_frame(frame.opcode, frame.payload.len());
+                                decoded.extend(state.decode(&frame, now_ms));
                             }
                             SessionEvent::Gap { .. } => state.gaps += 1,
                             SessionEvent::TlsRecord { .. } if state.frames == 0 => {
@@ -324,6 +381,7 @@ impl FlowTracker {
         if let Some(status) = stop_decoding {
             state.status = status;
             state.decoder = None;
+            state.pending = Vec::new();
         } else if state.status == FlowStatus::Unknown
             && state.frames >= GAME_MIN_FRAMES
             && state.known_frames > 0
@@ -331,6 +389,11 @@ impl FlowTracker {
             state.status = FlowStatus::Game;
             state.was_game = true;
             log::info!("capture: game flow candidate: {}", state.describe(flow));
+        }
+        match state.status {
+            FlowStatus::Game => self.feed.apply(state.pending.drain(..).chain(decoded)),
+            FlowStatus::Unknown => state.pending.extend(decoded),
+            FlowStatus::Tls | FlowStatus::Failed => {}
         }
 
         if closing
@@ -476,6 +539,7 @@ mod tests {
     use std::net::SocketAddr;
 
     use neha_capture::TcpFlags;
+    use neha_core::CombatEvent;
 
     use super::*;
 
@@ -524,7 +588,36 @@ mod tests {
     }
 
     fn tracker(dir: PathBuf, record: bool) -> FlowTracker {
-        FlowTracker::new(Recorder::new(dir, Arc::new(AtomicBool::new(record))))
+        tracker_with_events(dir, record).0
+    }
+
+    fn tracker_with_events(
+        dir: PathBuf,
+        record: bool,
+    ) -> (FlowTracker, mpsc::Receiver<FeedMessage>) {
+        let (sink, events) = mpsc::channel();
+        let tracker = FlowTracker::new(
+            Recorder::new(dir, Arc::new(AtomicBool::new(record))),
+            CombatFeed::new(sink),
+        );
+        (tracker, events)
+    }
+
+    fn local_player(actor: u8, name: &str, job: u8) -> Vec<u8> {
+        let mut payload = vec![actor, 0, 0, 0, 0, 0, name.len() as u8];
+        payload.extend(name.as_bytes());
+        payload.extend([0, 0, job]);
+        frame([0x33, 0x36], &payload)
+    }
+
+    // Ids and damage stay below 0x80 so each one is a single varint byte.
+    fn hit(target: u8, actor: u8, damage: u8) -> Vec<u8> {
+        let mut payload = vec![target, 4, 0, actor];
+        payload.extend(11_020_345u32.to_le_bytes());
+        payload.extend([0, 1]);
+        payload.extend([0; 8]);
+        payload.extend([7, damage]);
+        frame([0x04, 0x38], &payload)
     }
 
     fn scratch_dir(name: &str) -> PathBuf {
@@ -555,6 +648,67 @@ mod tests {
         let damage = state.opcodes[&[0x04, 0x38]];
         assert_eq!((damage.count, damage.min_len, damage.max_len), (4, 1, 4));
         assert_eq!(state.opcodes[&[0x00, 0x8D]].count, 1);
+    }
+
+    #[test]
+    fn game_flow_feeds_the_meter_including_frames_seen_before_classification() {
+        let (mut tracker, events) = tracker_with_events(scratch_dir("feed"), false);
+        let mut stream = Stream::new("203.0.113.7:13328");
+        tracker.push(stream.segment(local_player(100, "Neha", 26)));
+        tracker.push(stream.segment(hit(90, 100, 50)));
+        assert!(events.try_recv().is_err(), "flow is not classified yet");
+
+        for damage in [60, 70, 80] {
+            tracker.push(stream.segment(hit(90, 100, damage)));
+        }
+        // A monster hitting the named player stays out.
+        tracker.push(stream.segment(hit(100, 90, 99)));
+
+        let mut received: Vec<CombatEvent> = Vec::new();
+        let mut local_player = None;
+        for message in events.try_iter() {
+            match message {
+                FeedMessage::Events(batch) => received.extend(batch),
+                FeedMessage::LocalPlayer(name) => local_player = Some(name),
+            }
+        }
+        assert_eq!(local_player.as_deref(), Some("Neha"));
+        let damage: Vec<u64> = received.iter().map(|event| event.damage).collect();
+        assert_eq!(damage, [50, 60, 70, 80]);
+        assert!(received.iter().all(|event| event.source.name == "Neha"));
+        assert_eq!(received[0].source.class_name, "Sorcerer");
+        assert_eq!(received[0].timestamp_ms, 2);
+        assert!(tracker.flows[&stream.flow].pending.is_empty());
+    }
+
+    #[test]
+    fn frames_the_decoder_rejects_are_counted_apart_from_unrelated_opcodes() {
+        let mut tracker = tracker(scratch_dir("undecoded"), false);
+        let mut stream = Stream::new("203.0.113.7:13328");
+        for _ in 0..3 {
+            tracker.push(stream.segment(hit(90, 100, 50)));
+        }
+        // A damage frame cut short, and an opcode the decoder has no layout for.
+        tracker.push(stream.segment(frame([0x04, 0x38], &[90, 4, 0])));
+        tracker.push(stream.segment(frame([0x00, 0x8D], &[1, 2, 3])));
+
+        let state = &tracker.flows[&stream.flow];
+        assert_eq!(state.records, 3);
+        assert_eq!(state.undecoded[&[0x04, 0x38]], 1);
+        assert_eq!(state.undecoded.len(), 1);
+    }
+
+    #[test]
+    fn frames_of_an_unclassified_flow_never_reach_the_meter() {
+        let (mut tracker, events) = tracker_with_events(scratch_dir("unfed"), false);
+        let mut stream = Stream::new("203.0.113.9:9000");
+        tracker.push(stream.segment(hit(90, 100, 50)));
+        tracker.push(stream.segment(vec![0x02, 0xAA, 0xBB]));
+
+        let state = &tracker.flows[&stream.flow];
+        assert_eq!(state.status, FlowStatus::Failed);
+        assert!(state.pending.is_empty());
+        assert!(events.try_recv().is_err());
     }
 
     #[test]

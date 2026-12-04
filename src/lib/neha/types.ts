@@ -49,4 +49,5 @@ export interface NehaSnapshot {
   total_boss_damage: number;
   total_dps: number;
   players: NehaPlayerSnapshot[];
+  local_player: string | null;
 }
