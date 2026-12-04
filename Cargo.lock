@@ -2002,7 +2002,7 @@ dependencies = [
 [[package]]
 name = "neha-capture"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=05d6e4115160c04774b488efb8055b35e6a26b95#05d6e4115160c04774b488efb8055b35e6a26b95"
+source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=d3187fa3d77ffa578564fc4273f73c2d7f0c1adf#d3187fa3d77ffa578564fc4273f73c2d7f0c1adf"
 dependencies = [
  "etherparse 0.18.3",
  "serde",
@@ -2014,7 +2014,7 @@ dependencies = [
 [[package]]
 name = "neha-catalog"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=05d6e4115160c04774b488efb8055b35e6a26b95#05d6e4115160c04774b488efb8055b35e6a26b95"
+source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=d3187fa3d77ffa578564fc4273f73c2d7f0c1adf#d3187fa3d77ffa578564fc4273f73c2d7f0c1adf"
 dependencies = [
  "serde_json",
 ]
@@ -2022,7 +2022,7 @@ dependencies = [
 [[package]]
 name = "neha-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=05d6e4115160c04774b488efb8055b35e6a26b95#05d6e4115160c04774b488efb8055b35e6a26b95"
+source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=d3187fa3d77ffa578564fc4273f73c2d7f0c1adf#d3187fa3d77ffa578564fc4273f73c2d7f0c1adf"
 dependencies = [
  "serde",
 ]
@@ -2030,7 +2030,7 @@ dependencies = [
 [[package]]
 name = "neha-protocol"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=05d6e4115160c04774b488efb8055b35e6a26b95#05d6e4115160c04774b488efb8055b35e6a26b95"
+source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=d3187fa3d77ffa578564fc4273f73c2d7f0c1adf#d3187fa3d77ffa578564fc4273f73c2d7f0c1adf"
 dependencies = [
  "lz4_flex",
  "neha-capture",
