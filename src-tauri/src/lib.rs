@@ -274,13 +274,14 @@ fn meter_size(app: &AppHandle) -> Option<LogicalSize<f64>> {
 #[tauri::command]
 fn open_url(app: AppHandle, url: String) -> Result<(), String> {
     log::info!("open_url: url={url}");
-    logging::command_result(
-        "open_url",
-        logs_window(&app).and_then(|logs| {
-            logs.emit("redirect-url", url)
-                .map_err(|error| error.to_string())
-        }),
-    )
+    logging::command_result("open_url", redirect_logs_window(&app, &url))
+}
+
+fn redirect_logs_window(app: &AppHandle, url: &str) -> Result<(), String> {
+    logs_window(app).and_then(|logs| {
+        logs.emit("redirect-url", url)
+            .map_err(|error| error.to_string())
+    })
 }
 
 #[tauri::command]
@@ -386,12 +387,21 @@ fn build_tray(app: &tauri::App, mode: &live::Mode, record: Arc<AtomicBool>) -> t
         None::<&str>,
     )?;
     let toggle = MenuItem::with_id(app, "toggle-meter", "Show/Hide Meter", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "open-settings", "Settings", true, None::<&str>)?;
     let reset = MenuItem::with_id(app, "reset-window", "Reset Window", true, None::<&str>)?;
     let open_logs = MenuItem::with_id(app, "open-log-dir", "Open Log Folder", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&status, &record_item, &toggle, &reset, &open_logs, &quit],
+        &[
+            &status,
+            &record_item,
+            &toggle,
+            &settings,
+            &reset,
+            &open_logs,
+            &quit,
+        ],
     )?;
 
     let mut tray = TrayIconBuilder::with_id("neha-meter")
@@ -412,6 +422,13 @@ fn build_tray(app: &tauri::App, mode: &live::Mode, record: Arc<AtomicBool>) -> t
                     );
                 }
                 "toggle-meter" => toggle_meter(app),
+                "open-settings" => {
+                    // Reachable here too, so settings do not depend on the overlay's own menu.
+                    let _ = logging::command_result(
+                        "open settings",
+                        redirect_logs_window(app, "settings"),
+                    );
+                }
                 "reset-window" => reset_meter_window(app),
                 "open-log-dir" => logging::open_log_dir(app),
                 "quit" => app.exit(0),
