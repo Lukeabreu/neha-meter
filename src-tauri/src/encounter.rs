@@ -1,69 +1,238 @@
-//! Splits the stream of hits into encounters: one is over after a quiet spell, and the
-//! next hit starts a fresh one.
+//! Splits the stream of hits into encounters. A boss fight opens with the first hit on
+//! the boss and closes when the boss dies or the fight goes quiet; anything else is over
+//! after a longer quiet spell, and the next hit starts a fresh encounter.
 
 use std::time::Duration;
 
 use neha_core::{CombatEvent, EncounterOrigin, EncounterSnapshot, Meter};
+use serde::Serialize;
 
-// Boss mechanics can stop all damage for longer than 30 s, so the window is generous.
-pub const IDLE: Duration = Duration::from_secs(60);
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Boss {
+    pub id: u64,
+    pub name: String,
+    pub hp: u64,
+    pub max_hp: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub timestamp_ms: u64,
+    /// The boss that took the hit.
+    pub boss: Option<Boss>,
+    /// `None` when the hit comes from outside the party: it shows a boss is being
+    /// fought and adds nothing to the meter.
+    pub event: Option<CombatEvent>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Without a boss, this long without a hit closes the encounter.
+    pub quiet: Duration,
+    /// With a boss alive, this long without a hit means the party gave up or wiped.
+    pub wipe: Duration,
+    /// How long a kill stays up before hits on common targets may replace it.
+    pub result_hold: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            quiet: Duration::from_secs(60),
+            wipe: Duration::from_secs(30),
+            result_hold: Duration::from_secs(60),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observed {
+    /// The hit belongs to the running encounter.
+    Running,
+    /// The hit opened an encounter and what the meter showed before was cleared.
+    Fresh,
+    /// The hit landed on a common target while a kill is still on screen.
+    Held,
+}
 
 pub struct Encounter {
     meter: Meter,
+    timing: Timing,
     last_hit_ms: Option<u64>,
     ended: bool,
+    boss: Option<Boss>,
+    cleared_at_ms: Option<u64>,
 }
 
 impl Encounter {
     pub fn new(origin: EncounterOrigin) -> Self {
+        Self::with_timing(origin, Timing::default())
+    }
+
+    pub fn with_timing(origin: EncounterOrigin, timing: Timing) -> Self {
         Self {
             meter: Meter::new(origin),
+            timing,
             last_hit_ms: None,
             ended: false,
+            boss: None,
+            cleared_at_ms: None,
         }
     }
 
-    /// Notes when a hit happened, whether or not it ends up counted. Returns true when
-    /// the hit belongs to a new encounter, in which case the previous one was cleared.
-    pub fn observe(&mut self, timestamp_ms: u64) -> bool {
-        let quiet = self
-            .last_hit_ms
-            .is_some_and(|last| u128::from(timestamp_ms.saturating_sub(last)) >= IDLE.as_millis());
+    /// Notes when a hit happened and on which boss, whether or not it ends up counted.
+    pub fn observe(&mut self, timestamp_ms: u64, boss: Option<&Boss>) -> Observed {
+        if boss.is_none() && self.holds_result(timestamp_ms) {
+            return Observed::Held;
+        }
+        let window = self.idle_window();
+        let quiet = self.last_hit_ms.is_some_and(|last| {
+            u128::from(timestamp_ms.saturating_sub(last)) >= window.as_millis()
+        });
         self.last_hit_ms = Some(
             self.last_hit_ms
                 .map_or(timestamp_ms, |last| last.max(timestamp_ms)),
         );
-        let stale = (self.ended || quiet) && self.has_hits();
-        if stale {
-            self.reset();
+        let over = self.ended || quiet;
+        let opens_boss = boss.is_some() && (over || self.boss.is_none());
+        if !over && !opens_boss {
+            return Observed::Running;
         }
-        stale
+        // Hits that arrive in a burst never meet the clock that closes a quiet fight.
+        if !self.ended {
+            self.give_up(window);
+        }
+        let shown = self.has_hits() || self.ended || self.boss.is_some();
+        self.reset();
+        if let Some(boss) = boss {
+            log::info!(
+                "encounter: boss fight started: {} actor={} hp={}/{}",
+                boss.name,
+                boss.id,
+                boss.hp,
+                boss.max_hp
+            );
+            self.boss = Some(boss.clone());
+        }
+        if shown {
+            Observed::Fresh
+        } else {
+            Observed::Running
+        }
     }
 
     pub fn apply(&mut self, event: CombatEvent) {
         self.meter.apply(event);
     }
 
-    /// Closes the running encounter. Returns false when there was nothing left to close.
+    /// Moves the bar of the boss being fought; at zero the fight is won. Returns false
+    /// when the health is not this fight's.
+    pub fn health(&mut self, id: u64, hp: u64, timestamp_ms: u64) -> bool {
+        if self.ended {
+            return false;
+        }
+        let Some(boss) = self.boss.as_mut().filter(|boss| boss.id == id) else {
+            return false;
+        };
+        boss.hp = hp;
+        if hp > 0 {
+            return true;
+        }
+        let snapshot = self.meter.snapshot(0);
+        log::info!(
+            "encounter: boss killed: {} actor={} damage={} duration_ms={} players={}",
+            boss.name,
+            boss.id,
+            snapshot.total_damage,
+            snapshot.duration_ms,
+            snapshot.players.len()
+        );
+        if self.has_hits() {
+            self.ended = true;
+            self.cleared_at_ms = Some(timestamp_ms);
+        } else {
+            // Nobody counted took part, so there is no result worth keeping up.
+            self.boss = None;
+        }
+        true
+    }
+
+    /// Closes the running encounter after a quiet spell. Returns false when nothing the
+    /// windows show changed.
     pub fn end(&mut self) -> bool {
-        let closing = !self.ended && self.has_hits();
-        self.ended |= closing;
-        closing
+        if self.ended {
+            return false;
+        }
+        self.give_up(self.idle_window())
     }
 
     pub fn reset(&mut self) {
         self.meter.reset();
         self.ended = false;
+        self.boss = None;
+        self.cleared_at_ms = None;
     }
 
     pub fn ended(&self) -> bool {
         self.ended
     }
 
+    /// The encounter ended with its boss dead.
+    pub fn cleared(&self) -> bool {
+        self.cleared_at_ms.is_some()
+    }
+
+    pub fn boss(&self) -> Option<&Boss> {
+        self.boss.as_ref()
+    }
+
+    /// How long the running encounter may go without a hit.
+    pub fn idle_window(&self) -> Duration {
+        if self.boss.is_some() && !self.ended {
+            self.timing.wipe
+        } else {
+            self.timing.quiet
+        }
+    }
+
     pub fn snapshot(&self, now_ms: u64) -> EncounterSnapshot {
         // A snapshot taken at time zero stops at the last hit, so a finished encounter
         // keeps its length instead of growing with the clock.
         self.meter.snapshot(if self.ended { 0 } else { now_ms })
+    }
+
+    fn give_up(&mut self, window: Duration) -> bool {
+        let counted = self.has_hits();
+        match &self.boss {
+            Some(boss) if counted => log::info!(
+                "encounter: boss try: {} actor={} hp={}/{} after {window:?} without a hit",
+                boss.name,
+                boss.id,
+                boss.hp,
+                boss.max_hp
+            ),
+            Some(boss) => log::info!(
+                "encounter: boss fight dropped, nobody counted hit {} actor={}",
+                boss.name,
+                boss.id
+            ),
+            None if counted => {
+                log::info!("encounter: ended after {window:?} without a hit");
+            }
+            None => {}
+        }
+        if counted {
+            self.ended = true;
+            return true;
+        }
+        self.boss.take().is_some()
+    }
+
+    fn holds_result(&self, timestamp_ms: u64) -> bool {
+        self.cleared_at_ms.is_some_and(|cleared_at| {
+            u128::from(timestamp_ms.saturating_sub(cleared_at))
+                < self.timing.result_hold.as_millis()
+        })
     }
 
     fn has_hits(&self) -> bool {
@@ -79,6 +248,10 @@ mod tests {
 
     const NOW_MS: u64 = 10_000_000;
     const IDLE_MS: u64 = 60_000;
+    const WIPE_MS: u64 = 30_000;
+    const HOLD_MS: u64 = 60_000;
+    const AULDOR: u64 = 17_953;
+    const RAUR: u64 = 18_200;
 
     fn hit(timestamp_ms: u64, damage: u64) -> CombatEvent {
         CombatEvent {
@@ -101,17 +274,45 @@ mod tests {
         }
     }
 
-    fn feed(encounter: &mut Encounter, timestamp_ms: u64, damage: u64) -> bool {
-        let fresh = encounter.observe(timestamp_ms);
+    fn boss(id: u64, name: &str) -> Boss {
+        Boss {
+            id,
+            name: name.to_owned(),
+            hp: 1_000,
+            max_hp: 1_000,
+        }
+    }
+
+    fn feed(encounter: &mut Encounter, timestamp_ms: u64, damage: u64) -> Observed {
+        let observed = encounter.observe(timestamp_ms, None);
+        if observed != Observed::Held {
+            encounter.apply(hit(timestamp_ms, damage));
+        }
+        observed
+    }
+
+    fn feed_boss(encounter: &mut Encounter, timestamp_ms: u64, damage: u64, id: u64) -> Observed {
+        let observed = encounter.observe(timestamp_ms, Some(&boss(id, "Divine Auldor")));
         encounter.apply(hit(timestamp_ms, damage));
-        fresh
+        observed
+    }
+
+    fn killed(timestamp_ms: u64) -> Encounter {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        feed_boss(&mut encounter, timestamp_ms, 900, AULDOR);
+        assert!(encounter.health(AULDOR, 0, timestamp_ms));
+        encounter
     }
 
     #[test]
     fn hits_closer_than_the_idle_window_share_an_encounter() {
         let mut encounter = Encounter::new(EncounterOrigin::Live);
-        assert!(!feed(&mut encounter, 1_000, 100));
-        assert!(!feed(&mut encounter, 1_000 + IDLE_MS - 1, 50));
+        assert_eq!(feed(&mut encounter, 1_000, 100), Observed::Running);
+        assert_eq!(
+            feed(&mut encounter, 1_000 + IDLE_MS - 1, 50),
+            Observed::Running
+        );
 
         assert_eq!(encounter.snapshot(NOW_MS).total_damage, 150);
     }
@@ -120,7 +321,7 @@ mod tests {
     fn hit_after_the_idle_window_starts_a_new_encounter() {
         let mut encounter = Encounter::new(EncounterOrigin::Replay);
         feed(&mut encounter, 1_000, 100);
-        assert!(feed(&mut encounter, 1_000 + IDLE_MS, 7));
+        assert_eq!(feed(&mut encounter, 1_000 + IDLE_MS, 7), Observed::Fresh);
         feed(&mut encounter, 3_000 + IDLE_MS, 8);
 
         let snapshot = encounter.snapshot(NOW_MS);
@@ -151,7 +352,7 @@ mod tests {
         feed(&mut encounter, 1_000, 100);
         encounter.end();
 
-        assert!(feed(&mut encounter, 2_000, 7));
+        assert_eq!(feed(&mut encounter, 2_000, 7), Observed::Fresh);
         assert!(!encounter.ended());
         assert_eq!(encounter.snapshot(NOW_MS).total_damage, 7);
     }
@@ -164,8 +365,9 @@ mod tests {
         feed(&mut encounter, 1_000, 100);
         encounter.reset();
         assert!(!encounter.end());
-        assert!(
-            !encounter.observe(1_000 + 2 * IDLE_MS),
+        assert_eq!(
+            encounter.observe(1_000 + 2 * IDLE_MS, None),
+            Observed::Running,
             "a manual reset already cleared the meter"
         );
     }
@@ -174,9 +376,208 @@ mod tests {
     fn hits_that_are_seen_but_not_counted_keep_the_encounter_open() {
         let mut encounter = Encounter::new(EncounterOrigin::Live);
         feed(&mut encounter, 1_000, 100);
-        assert!(!encounter.observe(1_000 + IDLE_MS - 1));
-        assert!(!feed(&mut encounter, 1_000 + 2 * IDLE_MS - 2, 50));
+        assert_eq!(
+            encounter.observe(1_000 + IDLE_MS - 1, None),
+            Observed::Running
+        );
+        assert_eq!(
+            feed(&mut encounter, 1_000 + 2 * IDLE_MS - 2, 50),
+            Observed::Running
+        );
 
         assert_eq!(encounter.snapshot(NOW_MS).total_damage, 150);
+    }
+
+    #[test]
+    fn first_hit_on_a_boss_clears_what_was_counted_before() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+
+        assert_eq!(feed_boss(&mut encounter, 2_000, 7, AULDOR), Observed::Fresh);
+        assert_eq!(
+            feed_boss(&mut encounter, 3_000, 8, AULDOR),
+            Observed::Running
+        );
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 15);
+        assert_eq!(encounter.boss(), Some(&boss(AULDOR, "Divine Auldor")));
+    }
+
+    #[test]
+    fn boss_hit_that_is_not_counted_still_opens_the_fight() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+
+        let stranger_hit = encounter.observe(2_000, Some(&boss(AULDOR, "Divine Auldor")));
+        assert_eq!(stranger_hit, Observed::Fresh);
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 0);
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
+    }
+
+    #[test]
+    fn boss_on_an_empty_meter_has_nothing_to_clear() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+
+        assert_eq!(
+            feed_boss(&mut encounter, 1_000, 7, AULDOR),
+            Observed::Running
+        );
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
+    }
+
+    #[test]
+    fn hit_on_a_second_boss_stays_in_the_running_fight() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+
+        assert_eq!(feed_boss(&mut encounter, 2_000, 7, RAUR), Observed::Running);
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 107);
+    }
+
+    #[test]
+    fn health_moves_the_bar_of_the_boss_being_fought() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+
+        assert!(!encounter.health(RAUR, 0, 1_500));
+        assert!(encounter.health(AULDOR, 640, 2_000));
+        assert_eq!(encounter.boss().map(|boss| boss.hp), Some(640));
+        assert!(!encounter.ended());
+    }
+
+    #[test]
+    fn boss_health_at_zero_ends_the_encounter_as_a_clear() {
+        let encounter = killed(5_000);
+
+        assert!(encounter.ended());
+        assert!(encounter.cleared());
+        assert_eq!(encounter.boss().map(|boss| boss.hp), Some(0));
+        let snapshot = encounter.snapshot(NOW_MS);
+        assert_eq!(snapshot.total_damage, 1_000);
+        assert_eq!(snapshot.duration_ms, 4_000);
+    }
+
+    #[test]
+    fn common_hits_wait_while_a_kill_is_on_screen() {
+        let mut encounter = killed(5_000);
+
+        assert_eq!(feed(&mut encounter, 5_000 + HOLD_MS - 1, 7), Observed::Held);
+        assert!(encounter.cleared());
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 1_000);
+
+        assert_eq!(feed(&mut encounter, 5_000 + HOLD_MS, 7), Observed::Fresh);
+        assert!(!encounter.cleared());
+        assert_eq!(encounter.boss(), None);
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 7);
+    }
+
+    #[test]
+    fn another_boss_starts_right_after_a_kill() {
+        let mut encounter = killed(5_000);
+
+        assert_eq!(feed_boss(&mut encounter, 5_001, 7, RAUR), Observed::Fresh);
+        assert!(!encounter.ended());
+        assert!(!encounter.cleared());
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(RAUR));
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 7);
+    }
+
+    #[test]
+    fn kill_with_nothing_counted_leaves_no_result_to_hold() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.observe(1_000, Some(&boss(AULDOR, "Divine Auldor")));
+
+        assert!(encounter.health(AULDOR, 0, 2_000));
+        assert_eq!(encounter.boss(), None);
+        assert!(!encounter.ended());
+        assert_eq!(feed(&mut encounter, 2_001, 7), Observed::Running);
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 7);
+    }
+
+    #[test]
+    fn live_boss_shortens_the_quiet_window() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+        assert_eq!(encounter.idle_window(), Duration::from_millis(IDLE_MS));
+
+        feed_boss(&mut encounter, 2_000, 7, AULDOR);
+        assert_eq!(encounter.idle_window(), Duration::from_millis(WIPE_MS));
+
+        encounter.end();
+        assert_eq!(encounter.idle_window(), Duration::from_millis(IDLE_MS));
+    }
+
+    #[test]
+    fn quiet_spell_with_the_boss_alive_is_a_try() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        encounter.health(AULDOR, 640, 2_000);
+
+        assert!(encounter.end());
+        assert!(encounter.ended());
+        assert!(!encounter.cleared());
+        assert_eq!(encounter.boss().map(|boss| boss.hp), Some(640));
+
+        assert!(!encounter.health(AULDOR, 1_000, 40_000));
+        assert_eq!(
+            encounter.boss().map(|boss| boss.hp),
+            Some(640),
+            "the bar stays where the try stopped"
+        );
+    }
+
+    #[test]
+    fn hit_past_the_wipe_window_is_another_try() {
+        let mut encounter = Encounter::new(EncounterOrigin::Replay);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        assert_eq!(
+            feed_boss(&mut encounter, 1_000 + WIPE_MS - 1, 50, AULDOR),
+            Observed::Running
+        );
+
+        assert_eq!(
+            feed_boss(&mut encounter, 1_000 + 2 * WIPE_MS - 1, 7, AULDOR),
+            Observed::Fresh
+        );
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 7);
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
+    }
+
+    #[test]
+    fn boss_fight_nobody_counted_in_is_dropped_when_it_goes_quiet() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.observe(1_000, Some(&boss(AULDOR, "Divine Auldor")));
+
+        assert!(encounter.end(), "the boss bar goes away");
+        assert_eq!(encounter.boss(), None);
+        assert!(!encounter.ended());
+        assert!(!encounter.end());
+    }
+
+    #[test]
+    fn manual_reset_forgets_the_boss() {
+        let mut encounter = killed(5_000);
+        encounter.reset();
+
+        assert_eq!(encounter.boss(), None);
+        assert!(!encounter.cleared());
+        assert_eq!(feed(&mut encounter, 5_001, 7), Observed::Running);
+    }
+
+    #[test]
+    fn windows_come_from_the_timing() {
+        let timing = Timing {
+            quiet: Duration::from_millis(500),
+            wipe: Duration::from_millis(200),
+            result_hold: Duration::from_millis(300),
+        };
+        let mut encounter = Encounter::with_timing(EncounterOrigin::Live, timing);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        assert_eq!(feed_boss(&mut encounter, 1_200, 7, AULDOR), Observed::Fresh);
+        encounter.health(AULDOR, 0, 1_300);
+        assert_eq!(feed(&mut encounter, 1_599, 7), Observed::Held);
+        assert_eq!(feed(&mut encounter, 1_600, 7), Observed::Fresh);
+        assert_eq!(feed(&mut encounter, 2_099, 7), Observed::Running);
+        assert_eq!(feed(&mut encounter, 2_599, 7), Observed::Fresh);
     }
 }

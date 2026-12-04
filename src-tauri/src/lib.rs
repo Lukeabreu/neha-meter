@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use encounter::Encounter;
+use encounter::{Boss, Encounter, Observed};
 use neha_core::{
     CombatEvent, EncounterOrigin, EncounterSnapshot, HitPosition, Player, Skill, TargetKind,
 };
@@ -43,9 +43,18 @@ struct AppState {
 
 impl AppState {
     fn new(origin: EncounterOrigin) -> Self {
+        Self::with_encounter(origin, Encounter::new(origin))
+    }
+
+    #[cfg(test)]
+    fn with_timing(origin: EncounterOrigin, timing: encounter::Timing) -> Self {
+        Self::with_encounter(origin, Encounter::with_timing(origin, timing))
+    }
+
+    fn with_encounter(origin: EncounterOrigin, encounter: Encounter) -> Self {
         let local_player = (origin == EncounterOrigin::Demo).then(|| DEMO_LOCAL_PLAYER.to_owned());
         Self {
-            encounter: Mutex::new(Encounter::new(origin)),
+            encounter: Mutex::new(encounter),
             local_player: Mutex::new(local_player),
             paused: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -60,18 +69,23 @@ impl AppState {
                 .lock()
                 .map_or(None, |local_player| local_player.clone()),
             ended: encounter.ended(),
+            boss: encounter.boss().cloned(),
+            cleared: encounter.cleared(),
         }
     }
 }
 
-/// What the frontend receives: the encounter, the name its "you" row is matched by, and
-/// whether the fight is over, which is what stops the windows' clocks.
+/// What the frontend receives: the encounter, the name its "you" row is matched by,
+/// whether the fight is over, which is what stops the windows' clocks, and the boss it
+/// is about, killed or not.
 #[derive(Debug, Clone, Serialize)]
 struct MeterUpdate {
     #[serde(flatten)]
     snapshot: EncounterSnapshot,
     local_player: Option<String>,
     ended: bool,
+    boss: Option<Boss>,
+    cleared: bool,
 }
 
 #[derive(Debug)]
@@ -550,7 +564,6 @@ fn start_feed(app: AppHandle, incoming: mpsc::Receiver<combat::FeedMessage>) {
             let applied = run_feed(
                 &app.state::<AppState>(),
                 &incoming,
-                encounter::IDLE,
                 FEED_MIN_INTERVAL,
                 |update| {
                     let emitted = app.emit("encounter-update", update);
@@ -569,12 +582,12 @@ fn start_feed(app: AppHandle, incoming: mpsc::Receiver<combat::FeedMessage>) {
     }
 }
 
-/// Applies what the capture decodes until the capture goes away, handing `emit` every
-/// state the windows should show. Returns how many hits were counted.
+/// Applies what the capture decodes, in the order it was decoded, until the capture goes
+/// away, handing `emit` every state the windows should show. Returns how many hits were
+/// counted.
 fn run_feed(
     state: &AppState,
     incoming: &mpsc::Receiver<combat::FeedMessage>,
-    idle: Duration,
     min_interval: Duration,
     mut emit: impl FnMut(MeterUpdate),
 ) -> u64 {
@@ -594,7 +607,6 @@ fn run_feed(
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 quiet_at = None;
                 if let Some(update) = end_encounter(state) {
-                    log::info!("combat feed: encounter ended after {idle:?} without a hit");
                     emit(update);
                 }
                 continue;
@@ -602,20 +614,6 @@ fn run_feed(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
 
-        let mut events = Vec::new();
-        for message in std::iter::once(first).chain(incoming.try_iter()) {
-            match message {
-                combat::FeedMessage::Events(batch) => events.extend(batch),
-                combat::FeedMessage::LocalPlayer(name) => {
-                    if let Ok(mut local_player) = state.local_player.lock() {
-                        *local_player = Some(name);
-                    }
-                }
-            }
-        }
-        if !events.is_empty() {
-            quiet_at = Some(Instant::now() + idle);
-        }
         // Hits dropped by a pause still show the fight is going on, so they are observed
         // either way and only the counting is skipped.
         let paused = state.paused.load(Ordering::Relaxed);
@@ -625,19 +623,45 @@ fn run_feed(
                 log::error!("combat feed: meter lock is poisoned, feed stopped");
                 return applied;
             };
-            for event in events {
-                if encounter.observe(event.timestamp_ms) {
-                    log::info!("combat feed: new encounter, previous one cleared");
-                    // The windows restart their clocks on the idle-to-active change, so
-                    // they are shown the cleared meter before the first new hit.
-                    updates.push(state.update(&encounter));
-                }
-                if !paused {
-                    encounter.apply(event);
-                    applied += 1;
+            let mut hit_seen = false;
+            let mut changed = false;
+            for message in std::iter::once(first).chain(incoming.try_iter()) {
+                match message {
+                    combat::FeedMessage::Hits(hits) => {
+                        for hit in hits {
+                            match encounter.observe(hit.timestamp_ms, hit.boss.as_ref()) {
+                                Observed::Held => continue,
+                                // The windows restart their clocks on the idle-to-active
+                                // change, so they are shown the cleared meter before the
+                                // first new hit.
+                                Observed::Fresh => updates.push(state.update(&encounter)),
+                                Observed::Running => {}
+                            }
+                            hit_seen = true;
+                            if let Some(event) = hit.event
+                                && !paused
+                            {
+                                encounter.apply(event);
+                                applied += 1;
+                            }
+                        }
+                    }
+                    combat::FeedMessage::BossHealth {
+                        timestamp_ms,
+                        id,
+                        hp,
+                    } => changed |= encounter.health(id, hp, timestamp_ms),
+                    combat::FeedMessage::LocalPlayer(name) => {
+                        if let Ok(mut local_player) = state.local_player.lock() {
+                            *local_player = Some(name);
+                        }
+                    }
                 }
             }
-            if !paused {
+            if hit_seen {
+                quiet_at = Some(Instant::now() + encounter.idle_window());
+            }
+            if (hit_seen || changed) && !paused {
                 updates.push(state.update(&encounter));
             }
         }
@@ -651,7 +675,6 @@ fn run_feed(
     }
     // No hit can follow a capture that is gone, so there is nothing to wait for.
     if let Some(update) = end_encounter(state) {
-        log::info!("combat feed: encounter ended with the capture");
         emit(update);
     }
     applied
@@ -741,26 +764,72 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use encounter::{Hit, Timing};
     use neha_core::MeterStatus;
 
     use super::*;
 
     const NEVER: Duration = Duration::from_secs(3_600);
     const SOON: Duration = Duration::from_millis(30);
+    const AULDOR: u64 = 17_953;
 
-    fn hit(timestamp_ms: u64, damage: u64) -> combat::FeedMessage {
+    fn timing(quiet: Duration, wipe: Duration) -> Timing {
+        Timing {
+            quiet,
+            wipe,
+            result_hold: Duration::from_secs(60),
+        }
+    }
+
+    fn state(origin: EncounterOrigin, quiet: Duration) -> AppState {
+        AppState::with_timing(origin, timing(quiet, quiet))
+    }
+
+    fn boss(id: u64) -> Boss {
+        Boss {
+            id,
+            name: "Divine Auldor".to_owned(),
+            hp: 1_000,
+            max_hp: 1_000,
+        }
+    }
+
+    fn event(timestamp_ms: u64, damage: u64) -> CombatEvent {
         let [player, ..] = demo_players();
         let [skill, ..] = demo_skills();
-        combat::FeedMessage::Events(vec![CombatEvent {
+        CombatEvent {
             damage,
             ..demo_damage(timestamp_ms, player, skill, 1)
+        }
+    }
+
+    fn hit(timestamp_ms: u64, damage: u64) -> combat::FeedMessage {
+        combat::FeedMessage::Hits(vec![Hit {
+            timestamp_ms,
+            boss: None,
+            event: Some(event(timestamp_ms, damage)),
         }])
+    }
+
+    fn boss_hit(timestamp_ms: u64, damage: u64, id: u64) -> combat::FeedMessage {
+        combat::FeedMessage::Hits(vec![Hit {
+            timestamp_ms,
+            boss: Some(boss(id)),
+            event: Some(event(timestamp_ms, damage)),
+        }])
+    }
+
+    fn boss_health(timestamp_ms: u64, hp: u64) -> combat::FeedMessage {
+        combat::FeedMessage::BossHealth {
+            timestamp_ms,
+            id: AULDOR,
+            hp,
+        }
     }
 
     /// (status, total damage, ended) of each update, in the order the windows get them.
     fn feed(
         state: &AppState,
-        idle: Duration,
         send: impl FnOnce(mpsc::Sender<combat::FeedMessage>, mpsc::Receiver<bool>) + Send,
     ) -> Vec<(MeterStatus, u64, bool)> {
         let (sender, incoming) = mpsc::channel();
@@ -768,7 +837,7 @@ mod tests {
         let mut updates = Vec::new();
         thread::scope(|scope| {
             scope.spawn(move || send(sender, seen_ended));
-            run_feed(state, &incoming, idle, Duration::ZERO, |update| {
+            run_feed(state, &incoming, Duration::ZERO, |update| {
                 let _ = ended.send(update.ended);
                 updates.push((
                     update.snapshot.status,
@@ -780,14 +849,33 @@ mod tests {
         updates
     }
 
+    /// Every update a burst of messages produces once the capture is gone.
+    fn burst(state: &AppState, messages: Vec<combat::FeedMessage>) -> Vec<MeterUpdate> {
+        let (sender, incoming) = mpsc::channel();
+        for message in messages {
+            sender.send(message).unwrap();
+        }
+        drop(sender);
+        let mut updates = Vec::new();
+        run_feed(state, &incoming, Duration::ZERO, |update| {
+            updates.push(update)
+        });
+        updates
+    }
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
     fn wait_for_end(seen_ended: &mpsc::Receiver<bool>) {
-        while !seen_ended.recv().expect("the feed ended the encounter") {}
+        while !seen_ended
+            .recv_timeout(PATIENCE)
+            .expect("the feed ended the encounter")
+        {}
     }
 
     #[test]
     fn quiet_spell_ends_the_encounter_and_the_next_hit_starts_another() {
-        let state = AppState::new(EncounterOrigin::Live);
-        let updates = feed(&state, SOON, |sender, seen_ended| {
+        let state = state(EncounterOrigin::Live, SOON);
+        let updates = feed(&state, |sender, seen_ended| {
             sender.send(hit(1_000, 100)).unwrap();
             wait_for_end(&seen_ended);
             sender.send(hit(2_000, 7)).unwrap();
@@ -808,8 +896,8 @@ mod tests {
 
     #[test]
     fn capture_that_goes_away_ends_the_encounter_without_waiting() {
-        let state = AppState::new(EncounterOrigin::Replay);
-        let updates = feed(&state, NEVER, |sender, _| {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = feed(&state, |sender, _| {
             sender.send(hit(1_000, 100)).unwrap();
         });
 
@@ -824,17 +912,15 @@ mod tests {
 
     #[test]
     fn timestamps_split_encounters_that_arrive_in_one_burst() {
-        let state = AppState::new(EncounterOrigin::Replay);
-        let (sender, incoming) = mpsc::channel();
-        sender.send(hit(1_000, 100)).unwrap();
-        sender.send(hit(1_000 + 60_000, 7)).unwrap();
-        sender.send(hit(1_500 + 60_000, 8)).unwrap();
-        drop(sender);
-
-        let mut updates = Vec::new();
-        run_feed(&state, &incoming, NEVER, Duration::ZERO, |update| {
-            updates.push(update)
-        });
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                hit(1_000, 100),
+                hit(1_000 + 3_600_000, 7),
+                hit(1_500 + 3_600_000, 8),
+            ],
+        );
 
         let seen: Vec<_> = updates
             .iter()
@@ -846,14 +932,14 @@ mod tests {
 
     #[test]
     fn paused_meter_counts_nothing_and_has_nothing_to_end() {
-        let state = AppState::new(EncounterOrigin::Live);
+        let state = state(EncounterOrigin::Live, NEVER);
         state.paused.store(true, Ordering::Relaxed);
         let (sender, incoming) = mpsc::channel();
         sender.send(hit(1_000, 100)).unwrap();
         drop(sender);
 
         let mut updates = Vec::new();
-        let applied = run_feed(&state, &incoming, NEVER, Duration::ZERO, |update| {
+        let applied = run_feed(&state, &incoming, Duration::ZERO, |update| {
             updates.push(update)
         });
 
@@ -863,16 +949,123 @@ mod tests {
 
     #[test]
     fn manual_reset_reopens_an_ended_encounter() {
-        let state = AppState::new(EncounterOrigin::Live);
-        let (sender, incoming) = mpsc::channel();
-        sender.send(hit(1_000, 100)).unwrap();
-        drop(sender);
-        run_feed(&state, &incoming, NEVER, Duration::ZERO, |_| {});
+        let state = state(EncounterOrigin::Live, NEVER);
+        burst(&state, vec![hit(1_000, 100)]);
         assert!(state.encounter.lock().unwrap().ended());
 
         state.encounter.lock().unwrap().reset();
         let update = state.update(&state.encounter.lock().unwrap());
         assert_eq!(update.snapshot.status, MeterStatus::Idle);
         assert!(!update.ended);
+    }
+
+    #[test]
+    fn boss_death_closes_the_fight_as_a_clear_and_a_new_boss_reopens_it() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                hit(1_000, 50),
+                boss_hit(2_000, 100, AULDOR),
+                boss_health(2_000, 0),
+                hit(2_500, 7),
+                boss_hit(3_000, 9, AULDOR + 1),
+            ],
+        );
+
+        let seen: Vec<_> = updates
+            .iter()
+            .map(|update| {
+                (
+                    update.snapshot.total_damage,
+                    update.boss.as_ref().map(|boss| (boss.id, boss.hp)),
+                    update.ended,
+                    update.cleared,
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (0, Some((AULDOR, 1_000)), false, false),
+                (0, Some((AULDOR + 1, 1_000)), false, false),
+                (9, Some((AULDOR + 1, 1_000)), false, false),
+                (9, Some((AULDOR + 1, 1_000)), true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn kill_is_what_the_windows_see_until_something_else_happens() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                boss_hit(2_000, 100, AULDOR),
+                boss_health(2_000, 0),
+                hit(2_500, 7),
+            ],
+        );
+
+        let last = updates.last().unwrap();
+        assert_eq!(last.snapshot.total_damage, 100);
+        assert_eq!(last.boss.as_ref().map(|boss| boss.hp), Some(0));
+        assert!(last.ended && last.cleared);
+    }
+
+    #[test]
+    fn boss_health_alone_reaches_the_windows() {
+        let state = state(EncounterOrigin::Live, NEVER);
+        let updates = feed(&state, |sender, seen_ended| {
+            sender.send(boss_hit(1_000, 100, AULDOR)).unwrap();
+            let _ = seen_ended.recv_timeout(PATIENCE);
+            sender.send(boss_health(1_500, 640)).unwrap();
+            let _ = seen_ended.recv_timeout(PATIENCE);
+        });
+
+        assert_eq!(updates.len(), 3, "hit, health, capture gone");
+        let update = state.update(&state.encounter.lock().unwrap());
+        assert_eq!(update.boss.map(|boss| boss.hp), Some(640));
+    }
+
+    #[test]
+    fn live_boss_is_given_up_after_the_wipe_window_not_the_quiet_one() {
+        let state = AppState::with_timing(EncounterOrigin::Live, timing(NEVER, SOON));
+        let mut tries = Vec::new();
+        let (sender, incoming) = mpsc::channel();
+        let (ended, seen_ended) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                sender.send(boss_hit(1_000, 100, AULDOR)).unwrap();
+                wait_for_end(&seen_ended);
+            });
+            run_feed(&state, &incoming, Duration::ZERO, |update| {
+                let _ = ended.send(update.ended);
+                tries.push((update.ended, update.cleared, update.boss.is_some()));
+            });
+        });
+
+        assert_eq!(tries, [(false, false, true), (true, false, true)]);
+    }
+
+    #[test]
+    fn stranger_hitting_a_boss_clears_the_meter_and_shows_the_boss() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                hit(1_000, 50),
+                combat::FeedMessage::Hits(vec![Hit {
+                    timestamp_ms: 2_000,
+                    boss: Some(boss(AULDOR)),
+                    event: None,
+                }]),
+            ],
+        );
+
+        let cleared = &updates[0];
+        assert_eq!(cleared.snapshot.status, MeterStatus::Idle);
+        assert_eq!(cleared.boss.as_ref().map(|boss| boss.id), Some(AULDOR));
+        assert!(!cleared.ended);
     }
 }

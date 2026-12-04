@@ -201,7 +201,7 @@ export const defaultSettings: AppSettings = {
     bossInfo: true,
     bossHpBar: true,
     splitBossHpBar: false,
-    showTimeUntilKill: false,
+    showTimeUntilKill: true,
     personalBest: true,
     splitPartyBuffs: true,
     showClassColors: true,

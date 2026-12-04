@@ -40,6 +40,13 @@ export interface NehaPlayerSnapshot {
   skills: NehaSkillSnapshot[];
 }
 
+export interface NehaBoss {
+  id: number;
+  name: string;
+  hp: number;
+  max_hp: number;
+}
+
 export interface NehaSnapshot {
   origin: "live" | "replay" | "demo";
   status: "idle" | "active";
@@ -51,4 +58,6 @@ export interface NehaSnapshot {
   players: NehaPlayerSnapshot[];
   local_player: string | null;
   ended: boolean;
+  boss: NehaBoss | null;
+  cleared: boolean;
 }
