@@ -12,3 +12,7 @@ Modifications include Aion2 protocol/capture/aggregation, a new Tauri data adapt
 Aion2 class images are sourced from NOIA2:
 https://github.com/ZDYoung0519/NOIA2/tree/00fa90340cd6e33710b7d9bca7f884a15278204a/public/aion2/class
 NOIA2 is GPL-3.0-only. The same license applies to this distribution.
+
+The Windows installer bundles the WinDivert 2.2.2 driver and library, unmodified:
+https://github.com/basil00/WinDivert
+WinDivert is dual licensed under LGPL-3.0 and GPL-2.0.

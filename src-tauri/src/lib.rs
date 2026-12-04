@@ -1,8 +1,9 @@
+mod live;
 mod logging;
 
 use std::{
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -13,7 +14,7 @@ use neha_core::{
 };
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewWindow, WindowEvent,
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
@@ -30,9 +31,9 @@ struct AppState {
 }
 
 impl AppState {
-    fn new() -> Self {
+    fn new(origin: EncounterOrigin) -> Self {
         Self {
-            meter: Mutex::new(Meter::new(EncounterOrigin::Demo)),
+            meter: Mutex::new(Meter::new(origin)),
             paused: AtomicBool::new(false),
             generation: AtomicU64::new(0),
         }
@@ -345,20 +346,42 @@ fn reset_meter_window(app: &AppHandle) {
     logging::log_window(&window);
 }
 
-fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+fn build_tray(app: &tauri::App, mode: &live::Mode, record: Arc<AtomicBool>) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "mode", mode.label(), false, None::<&str>)?;
+    let record_item = CheckMenuItem::with_id(
+        app,
+        "record-capture",
+        "Record Capture",
+        *mode == live::Mode::Live,
+        false,
+        None::<&str>,
+    )?;
     let toggle = MenuItem::with_id(app, "toggle-meter", "Show/Hide Meter", true, None::<&str>)?;
     let reset = MenuItem::with_id(app, "reset-window", "Reset Window", true, None::<&str>)?;
     let open_logs = MenuItem::with_id(app, "open-log-dir", "Open Log Folder", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle, &reset, &open_logs, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&status, &record_item, &toggle, &reset, &open_logs, &quit],
+    )?;
 
     let mut tray = TrayIconBuilder::with_id("neha-meter")
         .tooltip("Neha Meter")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
+        .on_menu_event(move |app, event| {
             log::info!("tray menu: {}", event.id().as_ref());
             match event.id().as_ref() {
+                "record-capture" => {
+                    let recording = !record.fetch_xor(true, Ordering::Relaxed);
+                    log::info!("record capture: {recording}");
+                    // The capture thread also clears the flag on write errors, so the
+                    // check mark is set from the flag instead of trusting the native toggle.
+                    logging::warn_on_error(
+                        "record capture: set_checked",
+                        record_item.set_checked(recording),
+                    );
+                }
                 "toggle-meter" => toggle_meter(app),
                 "reset-window" => reset_meter_window(app),
                 "open-log-dir" => logging::open_log_dir(app),
@@ -440,9 +463,27 @@ pub fn run() {
         .plugin(logging::plugin())
         .setup(|app| {
             logging::log_startup(app);
-            app.manage(AppState::new());
-            build_tray(app)?;
-            start_demo(app.handle().clone());
+            let record = Arc::new(AtomicBool::new(false));
+            let mode = live::start(app.path().app_log_dir()?, record.clone());
+            let origin = match &mode {
+                live::Mode::Live => {
+                    log::info!("data source: live capture, combat decoding is not implemented yet");
+                    EncounterOrigin::Live
+                }
+                live::Mode::Replay(path) => {
+                    log::info!("data source: trace replay from {}", path.display());
+                    EncounterOrigin::Replay
+                }
+                live::Mode::Demo(reason) => {
+                    log::info!("data source: demo ({reason})");
+                    EncounterOrigin::Demo
+                }
+            };
+            app.manage(AppState::new(origin));
+            build_tray(app, &mode, record)?;
+            if matches!(mode, live::Mode::Demo(_)) {
+                start_demo(app.handle().clone());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
