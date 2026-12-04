@@ -3,7 +3,7 @@ import { type ContributionSplit, type Encounter, type Entity, EntityType, type P
 import { classNameToClassId } from "./constants/classes";
 import { sumUdpsContributed } from "./skill.svelte";
 import { settings } from "./stores.svelte";
-import { getBaseDamage, getRDamage, timestampToMinutesAndSeconds } from "./utils";
+import { abbreviateNumber, getBaseDamage, getRDamage, timestampToMinutesAndSeconds } from "./utils";
 import { supportSkills } from "./utils/buffs";
 
 export interface IdentityBrandInfo {
@@ -12,6 +12,8 @@ export interface IdentityBrandInfo {
   identitySkillIds: Set<number>;
   casts: number;
 }
+
+const formatTimeToKill = (millis: number) => (millis > 3.6e6 ? "∞" : timestampToMinutesAndSeconds(millis));
 
 export type PlayerSort = "dps" | "ndps" | "rdps" | "stagger";
 
@@ -453,21 +455,66 @@ export class EncounterState {
       return undefined;
     }
     if (settings.app.meter.showTimeUntilKill && this.encounter?.currentBoss) {
+      const reported = this.encounter.neha?.timeToKillMs;
+      // undefined means the backend does not send it; null means it has no estimate yet.
+      if (reported !== undefined) {
+        if (reported === null) return undefined;
+        return formatTimeToKill(reported);
+      }
       let remainingDpm =
         this.players
           .filter((e) => e.damageStats.damageDealt > 0 && !e.isDead && e.entityType == EntityType.PLAYER)
           .reduce((a, b) => a + b.damageStats.damageDealt, 0) / this.duration;
       let remainingBossHealth = this.encounter.currentBoss.currentHp + this.encounter.currentBoss.currentShield;
-      let millisUntilKill = Math.max(remainingBossHealth / remainingDpm, 0);
-      if (millisUntilKill > 3.6e6) {
-        // 1 hr
-        return "∞";
-      } else {
-        return timestampToMinutesAndSeconds(millisUntilKill);
-      }
+      return formatTimeToKill(Math.max(remainingBossHealth / remainingDpm, 0));
     }
 
     return undefined;
+  });
+
+  /** Backend extras of the running boss fight; undefined without a boss, after the fight, or on a dummy. */
+  private bossRun = $derived.by(() => {
+    const neha = this.encounter?.neha;
+    const boss = this.encounter?.currentBoss;
+    if (!neha || !boss || boss.isDead || neha.ended || neha.dummy) return undefined;
+    return neha;
+  });
+
+  bossPace = $derived.by(() => {
+    const pace = this.bossRun?.bossPace;
+    if (!settings.app.meter.showBossPace || !pace) return undefined;
+    return {
+      text: abbreviateNumber(pace.recent_dps),
+      tooltip: `Boss DPS, last ${Math.round(pace.window_ms / 1000)}s: ${Math.round(pace.recent_dps).toLocaleString()}`,
+      muted: pace.idle || !pace.settled
+    };
+  });
+
+  enrage = $derived.by(() => {
+    const enrage = this.bossRun?.enrage;
+    if (!settings.app.meter.showEnrage || !enrage) return undefined;
+    if (enrage.remaining_ms <= 0) {
+      return { text: "Enraged", tooltip: "The boss is enraged", tone: "bad" as const };
+    }
+    const kills = enrage.kills_before_enrage;
+    return {
+      text: (enrage.disputed ? "~" : "") + timestampToMinutesAndSeconds(enrage.remaining_ms),
+      tooltip:
+        "Time until enrage" +
+        (enrage.disputed ? " (estimate)" : "") +
+        (kills === true ? ", the boss dies first at this pace" : kills === false ? ", too slow to kill it first" : ""),
+      tone: kills === true ? ("good" as const) : kills === false ? ("bad" as const) : ("unknown" as const)
+    };
+  });
+
+  captureLoss = $derived.by(() => {
+    const capture = this.encounter?.neha?.capture;
+    if (!capture?.lossy) return undefined;
+    return (
+      "Packets were lost during this fight; numbers may be low. " +
+      `Gaps: ${capture.gaps} (${capture.gap_bytes.toLocaleString()} B), ` +
+      `resyncs: ${capture.resyncs}, discarded: ${capture.discarded_bytes.toLocaleString()} B`
+    );
   });
 
   constructor(encounter?: Encounter, live: boolean = false) {

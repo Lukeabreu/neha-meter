@@ -1,3 +1,26 @@
+import type { NehaBossPace, NehaCapture, NehaEnrage } from "./neha/types";
+
+// Fields the Aion 2 backend sends that have no slot in the upstream shapes. All optional:
+// saved encounters and older backends do not carry them.
+export interface NehaEncounterExtras {
+  ended: boolean;
+  dummy: boolean;
+  bossPace: NehaBossPace | null;
+  timeToKillMs?: number | null;
+  enrage: NehaEnrage | null;
+  capture: NehaCapture | null;
+}
+
+export interface NehaEntityExtras {
+  guaranteedCrits: number;
+  rolledCritRate: number | null;
+}
+
+export interface NehaSkillExtras {
+  guaranteedCrits: number;
+  averageIntervalMs: number | null;
+}
+
 export interface EncounterEvent {
   event: string;
   payload: Encounter;
@@ -41,6 +64,7 @@ export interface Encounter {
   sync?: string;
   region?: string;
   localSupportBuffs?: SupportBuffSummary;
+  neha?: NehaEncounterExtras;
 }
 
 export interface SupportBuffSummary {
@@ -425,6 +449,7 @@ export interface Entity {
   spec?: string;
   loadoutHash?: string;
   combatPower?: number;
+  neha?: NehaEntityExtras;
 }
 
 export interface ArkPassiveData {
@@ -485,6 +510,7 @@ export interface Skill {
   rdpsContributed: Record<number, number>; // legacy udps type -> amount
   rdpsDamageReceived: number; // total rdps received from party members
   rdpsDamageReceivedSupport: number; // rdps received from support buffs
+  neha?: NehaSkillExtras;
 }
 
 export interface SkillCast {

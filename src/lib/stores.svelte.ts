@@ -81,6 +81,13 @@ class Settings {
         this.app.meter.showTimeUntilKill = true;
         localStorage.setItem("timeToKillOffered", "1");
       }
+      // Skill uses were not sent before, so a stored "off" for casts and casts per minute
+      // is the old default and not a choice. Turned on once; turning them off later sticks.
+      if (!localStorage.getItem("skillUsesOffered")) {
+        this.app.meter.breakdown.casts = true;
+        this.app.meter.breakdown.cpm = true;
+        localStorage.setItem("skillUsesOffered", "1");
+      }
       updateClassColors(localStorage.getItem("classColors"));
       updateSyncSettings(localStorage.getItem("syncSettings"));
       updateVersion(localStorage.getItem("version"));

@@ -258,6 +258,10 @@ export const resetRequest = async (): Promise<void> => {
   await emit("encounter-update", snapshot);
 };
 
+// Resolves to null when the backend has no such command or capture is not running.
+export const getCaptureDiagnostics = (): Promise<unknown> =>
+  invoke("get_capture_diagnostics").catch(() => null);
+
 export const emitDetailsRequest = (): Promise<void> => emit("emit-details-request");
 
 export const ninevehStateRequest = (): Promise<void> =>

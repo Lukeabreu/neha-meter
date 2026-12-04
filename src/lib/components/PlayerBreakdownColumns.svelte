@@ -6,6 +6,7 @@
   import { abbreviateNumber, abbreviateNumberSplit, customRound, isSupportSpec } from "#lib/utils.ts";
   import { hyperAwakeningIds } from "#lib/utils/buffs.ts";
 
+  import QuickTooltip from "./QuickTooltip.svelte";
   import { damageValue, percentValue } from "./Snippets.svelte";
 
   export function getSortedBreakdownColumns(isSupport: boolean): LogColumn<EntityState, SkillState>[] {
@@ -357,6 +358,18 @@
       valueTooltip: null
     },
 
+    // Interval
+    {
+      show(enc) {
+        return enc.encounter.curSettings.breakdown.interval;
+      },
+      headerText: "INTV",
+      headerTooltip: "Average seconds between uses",
+      value: interval,
+      valueTooltip: null,
+      width: "w-10"
+    },
+
     // Hits
     {
       show(enc) {
@@ -436,8 +449,22 @@
 {/snippet}
 
 {#snippet critPct(state: SkillState)}
+  {@const guaranteed = state.skill.neha?.guaranteedCrits ?? 0}
+  {@const rolledHits = state.skill.hits - guaranteed}
   {#if state.skill.special || state.skill.isHyperAwakening || hyperAwakeningIds.has(state.skill.id)}
     -
+  {:else if guaranteed > 0 && rolledHits <= 0}
+    <QuickTooltip tooltip="This skill always crits">
+      {#if state.entity.encounter.curSettings.rolledCritRate}
+        <span class="text-neutral-300">✓</span>
+      {:else}
+        {@render percentValue(state.critPercentage)}
+      {/if}
+    </QuickTooltip>
+  {:else if guaranteed > 0 && state.entity.encounter.curSettings.rolledCritRate}
+    <QuickTooltip tooltip="Crit % without guaranteed crits. Raw: {state.critPercentage}%">
+      {@render percentValue(customRound(((state.skill.crits - guaranteed) / rolledHits) * 100))}
+    </QuickTooltip>
   {:else}
     {@render percentValue(state.critPercentage)}
   {/if}
@@ -612,6 +639,13 @@
 
 {#snippet castsPerMinute(state: SkillState)}
   {customRound(state.skill.casts / (state.entity.encounter.duration / 1000 / 60))}
+{/snippet}
+
+{#snippet interval(state: SkillState)}
+  {@const ms = state.skill.neha?.averageIntervalMs}
+  {#if ms != null && state.skill.casts >= 2}
+    {(ms / 1000).toFixed(1)}<span class="text-xxs text-gray-300">s</span>
+  {/if}
 {/snippet}
 
 {#snippet hits(state: SkillState)}
