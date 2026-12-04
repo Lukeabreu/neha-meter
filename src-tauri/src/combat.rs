@@ -21,8 +21,13 @@ pub enum FeedMessage {
     Events(Vec<CombatEvent>),
 }
 
+type Class = (u32, &'static str);
+
 pub struct CombatFeed {
     actors: HashMap<u32, Actor>,
+    // Identity frames only come with a zone load, so an actor met mid-zone has no job.
+    // Damage ticks carry ids outside the class lines, hence the class is remembered.
+    skill_classes: HashMap<u32, Class>,
     sink: Option<mpsc::Sender<FeedMessage>>,
 }
 
@@ -30,6 +35,7 @@ impl CombatFeed {
     pub fn new(sink: mpsc::Sender<FeedMessage>) -> Self {
         Self {
             actors: HashMap::new(),
+            skill_classes: HashMap::new(),
             sink: Some(sink),
         }
     }
@@ -94,22 +100,31 @@ impl CombatFeed {
         }
     }
 
-    fn damage_event(&self, timestamp_ms: u64, damage: &DamageRecord) -> Option<CombatEvent> {
-        let source = match self.actors.get(&damage.actor_id) {
-            Some(actor) => player(damage.actor_id, actor),
-            // An unnamed actor hitting a known player is a monster. Against any other
-            // target it may be a player whose identity frame has not arrived yet.
-            None if self.actors.contains_key(&damage.target_id) => return None,
-            None => Player {
-                id: u64::from(damage.actor_id),
-                name: format!("#{}", damage.actor_id),
-                class_id: None,
-                class_name: UNKNOWN_CLASS.to_owned(),
-            },
-        };
+    fn damage_event(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<CombatEvent> {
+        let actor = self.actors.get(&damage.actor_id);
+        // An unnamed actor hitting a known player is a monster. Against any other
+        // target it may be a player whose identity frame has not arrived yet.
+        if actor.is_none() && self.actors.contains_key(&damage.target_id) {
+            return None;
+        }
+        if let Some(class) = class_of_skill(damage.raw_skill_id) {
+            self.skill_classes.insert(damage.actor_id, class);
+        }
+        let class = actor
+            .and_then(|actor| actor.job)
+            .and_then(class_of_job)
+            .or_else(|| self.skill_classes.get(&damage.actor_id).copied());
         Some(CombatEvent {
             timestamp_ms,
-            source,
+            source: Player {
+                id: u64::from(damage.actor_id),
+                name: actor.map_or_else(
+                    || format!("#{}", damage.actor_id),
+                    |actor| actor.name.clone(),
+                ),
+                class_id: class.map(|(id, _)| id),
+                class_name: class.map_or(UNKNOWN_CLASS, |(_, name)| name).to_owned(),
+            },
             skill: skill(damage),
             target_id: u64::from(damage.target_id),
             target_kind: TargetKind::Normal,
@@ -138,30 +153,42 @@ fn skill(damage: &DamageRecord) -> Skill {
     }
 }
 
-fn player(actor_id: u32, actor: &Actor) -> Player {
-    let class = actor.job.and_then(class_of_job);
-    Player {
-        id: u64::from(actor_id),
-        name: actor.name.clone(),
-        class_id: class.map(|(id, _)| id),
-        class_name: class.map_or(UNKNOWN_CLASS, |(_, name)| name).to_owned(),
-    }
+// The ids are the frontend's class table.
+fn class(id: u32) -> Option<Class> {
+    let name = match id {
+        11 => "Gladiator",
+        12 => "Templar",
+        13 => "Assassin",
+        14 => "Ranger",
+        15 => "Sorcerer",
+        16 => "Elementalist",
+        17 => "Cleric",
+        18 => "Chanter",
+        19 => "Fighter",
+        _ => return None,
+    };
+    Some((id, name))
 }
 
-// Each class owns four consecutive job values; the ids are the frontend's class table.
-fn class_of_job(job: u8) -> Option<(u32, &'static str)> {
-    Some(match job {
-        5..=8 => (11, "Gladiator"),
-        9..=12 => (12, "Templar"),
-        13..=16 => (14, "Ranger"),
-        17..=20 => (13, "Assassin"),
-        21..=24 => (16, "Elementalist"),
-        25..=28 => (15, "Sorcerer"),
-        29..=32 => (17, "Cleric"),
-        33..=36 => (18, "Chanter"),
-        45..=48 => (19, "Fighter"),
+// Each class owns four consecutive job values.
+fn class_of_job(job: u8) -> Option<Class> {
+    class(match job {
+        5..=8 => 11,
+        9..=12 => 12,
+        13..=16 => 14,
+        17..=20 => 13,
+        21..=24 => 16,
+        25..=28 => 15,
+        29..=32 => 17,
+        33..=36 => 18,
+        45..=48 => 19,
         _ => return None,
     })
+}
+
+// A class skill id is eight digits and opens with the class id.
+fn class_of_skill(raw_skill_id: u32) -> Option<Class> {
+    class(raw_skill_id / 1_000_000)
 }
 
 #[cfg(test)]
@@ -196,6 +223,27 @@ mod tests {
                 extra_hit_damage: 900,
             }),
         )
+    }
+
+    fn skill_hit(actor_id: u32, raw_skill_id: u32) -> (u64, CombatRecord) {
+        let (timestamp_ms, record) = hit(10, actor_id, 9_001, 100);
+        let CombatRecord::Damage(damage) = record else {
+            unreachable!()
+        };
+        (
+            timestamp_ms,
+            CombatRecord::Damage(DamageRecord {
+                raw_skill_id,
+                ..damage
+            }),
+        )
+    }
+
+    fn classes(events: Vec<CombatEvent>) -> Vec<(Option<u32>, String)> {
+        events
+            .into_iter()
+            .map(|event| (event.source.class_id, event.source.class_name))
+            .collect()
     }
 
     struct Received(mpsc::Receiver<FeedMessage>);
@@ -298,7 +346,111 @@ mod tests {
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].source.id, 778);
         assert_eq!(batch[0].source.name, "#778");
-        assert_eq!(batch[0].source.class_id, None);
+    }
+
+    #[test]
+    fn unidentified_actor_takes_the_class_of_its_skill_line() {
+        let (mut feed, events) = feed();
+        feed.apply([skill_hit(5_076, 13_043_450)]);
+
+        let source = &events.next_events().unwrap()[0].source;
+        assert_eq!(source.name, "#5076");
+        assert_eq!(
+            (source.class_id, source.class_name.as_str()),
+            (Some(13), "Assassin")
+        );
+    }
+
+    #[test]
+    fn class_taken_from_a_skill_survives_hits_that_carry_no_class() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            skill_hit(5_076, 300_111_511),
+            skill_hit(5_076, 13_043_450),
+            skill_hit(5_076, 1_373_000_712),
+        ]);
+
+        assert_eq!(
+            classes(events.next_events().unwrap()),
+            [
+                (None, "Unknown".to_owned()),
+                (Some(13), "Assassin".to_owned()),
+                (Some(13), "Assassin".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn reused_actor_id_follows_the_skills_of_its_new_owner() {
+        let (mut feed, events) = feed();
+        feed.apply([skill_hit(5_076, 13_043_450), skill_hit(5_076, 17_010_000)]);
+
+        assert_eq!(
+            classes(events.next_events().unwrap()),
+            [
+                (Some(13), "Assassin".to_owned()),
+                (Some(17), "Cleric".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn identified_actor_without_a_known_job_takes_the_class_of_its_skill_line() {
+        let (mut feed, events) = feed();
+        feed.apply([identity(301, "Kael", 0, false), skill_hit(301, 18_010_000)]);
+
+        let source = &events.next_events().unwrap()[0].source;
+        assert_eq!(source.name, "Kael");
+        assert_eq!(
+            (source.class_id, source.class_name.as_str()),
+            (Some(18), "Chanter")
+        );
+    }
+
+    #[test]
+    fn job_from_the_identity_frame_wins_over_the_skill_line() {
+        let (mut feed, events) = feed();
+        feed.apply([skill_hit(301, 11_020_345)]);
+        feed.apply([identity(301, "Kael", 26, false), skill_hit(301, 11_020_345)]);
+
+        assert_eq!(
+            classes(events.next_events().unwrap()),
+            [(Some(11), "Gladiator".to_owned())]
+        );
+        assert_eq!(
+            classes(events.next_events().unwrap()),
+            [(Some(15), "Sorcerer".to_owned())]
+        );
+    }
+
+    #[test]
+    fn skill_lines_map_to_frontend_classes() {
+        let expected = [
+            (11_000_001, Some(11)),
+            (12_010_000, Some(12)),
+            (13_043_450, Some(13)),
+            (14_010_000, Some(14)),
+            (15_000_000, Some(15)),
+            (16_001_101, Some(16)),
+            (17_010_000, Some(17)),
+            (18_010_000, Some(18)),
+            (19_999_999, Some(19)),
+            (1, None),
+            (10_999_999, None),
+            (20_000_000, None),
+            (30_000_000, None),
+            (300_111_511, None),
+            (1_373_000_712, None),
+        ];
+        for (actor_id, (raw_skill_id, class_id)) in (1..).zip(expected) {
+            let (mut feed, events) = feed();
+            feed.apply([skill_hit(actor_id, raw_skill_id)]);
+            assert_eq!(
+                events.next_events().unwrap()[0].source.class_id,
+                class_id,
+                "skill {raw_skill_id}"
+            );
+        }
     }
 
     #[test]
