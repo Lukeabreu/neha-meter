@@ -75,6 +75,12 @@ class Settings {
       };
 
       updateSettings(localStorage.getItem("appSettings"), true);
+      // The time to kill had no boss to work with before, so a stored "off" is the old
+      // default and not a choice. It is turned on once; turning it off later sticks.
+      if (!localStorage.getItem("timeToKillOffered")) {
+        this.app.meter.showTimeUntilKill = true;
+        localStorage.setItem("timeToKillOffered", "1");
+      }
       updateClassColors(localStorage.getItem("classColors"));
       updateSyncSettings(localStorage.getItem("syncSettings"));
       updateVersion(localStorage.getItem("version"));

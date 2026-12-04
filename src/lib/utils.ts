@@ -305,9 +305,9 @@ export function getBossHpBars(boss: { name: string; maxHp: number; hpBars?: numb
   }
   return bossHpMap[boss.name] ?? 1;
 } // shade rgb
-/** Check if a name is valid */
+/** Check if a name is valid. Names may carry digits; `#<id>` is an actor nobody named yet. */
 export const isNameValid = (value: unknown): value is string =>
-  typeof value === "string" && value.length >= 2 && !/\d/.test(value);
+  typeof value === "string" && value.length >= 2 && !value.startsWith("#");
 
 /** Remove all custom tags from lost ark data */
 export function removeUnknownHtmlTags(input: string) {
