@@ -1,0 +1,18 @@
+{
+  "identifier": "default",
+  "description": "Neha Meter desktop defaults",
+  "windows": [
+    "main",
+    "logs"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-ignore-cursor-events",
+    "log:default"
+  ]
+}

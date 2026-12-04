@@ -1,0 +1,140 @@
+import {
+  EntityType,
+  type Encounter,
+  type Entity,
+  type Skill,
+  type SkillStats
+} from "#lib/types.ts";
+import type { NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
+
+function skillStats(player: NehaPlayerSnapshot): SkillStats {
+  return {
+    casts: 0,
+    hits: player.hits,
+    crits: player.critical_hits,
+    backAttacks: player.back_hits,
+    frontAttacks: player.front_hits,
+    counters: 0
+  };
+}
+
+function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
+  return {
+    id: skill.skill.id,
+    name: skill.skill.name,
+    icon: "",
+    totalDamage: skill.damage,
+    maxDamage: skill.max_hit,
+    maxDamageCast: 0,
+    buffedBy: {},
+    debuffedBy: {},
+    buffedBySupport: 0,
+    buffedByIdentity: 0,
+    buffedByHat: 0,
+    debuffedBySupport: 0,
+    casts: 0,
+    hits: skill.hits,
+    crits: skill.critical_hits,
+    critDamage: skill.critical_damage,
+    backAttacks: skill.back_hits,
+    frontAttacks: skill.front_hits,
+    backAttackDamage: skill.back_damage,
+    frontAttackDamage: skill.front_damage,
+    dps: (skill.damage / Math.max(durationMs, 1000)) * 1000,
+    castLog: [],
+    skillCastLog: [],
+    stagger: 0,
+    rdpsReceived: {},
+    rdpsContributed: {},
+    rdpsDamageReceived: 0,
+    rdpsDamageReceivedSupport: 0
+  };
+}
+
+function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Entity {
+  return {
+    lastUpdate: (snapshot.started_at_ms ?? 0) + snapshot.duration_ms,
+    id: player.player.id,
+    npcId: 0,
+    name: player.player.name,
+    characterId: String(player.player.id),
+    entityType: EntityType.PLAYER,
+    classId: player.player.class_id ?? 0,
+    class: player.player.class_name,
+    gearScore: 0,
+    currentHp: 0,
+    maxHp: 0,
+    currentShield: 0,
+    isDead: false,
+    skills: Object.fromEntries(
+      player.skills.map((skill) => [skill.skill.id, convertSkill(skill, snapshot.duration_ms)])
+    ),
+    damageStats: {
+      damageDealt: player.damage,
+      damageTaken: 0,
+      buffedBy: {},
+      debuffedBy: {},
+      buffedBySupport: 0,
+      buffedByIdentity: 0,
+      debuffedBySupport: 0,
+      backAttackDamage: player.back_damage,
+      frontAttackDamage: player.front_damage,
+      critDamage: player.critical_damage,
+      shieldsGiven: 0,
+      shieldsReceived: 0,
+      damageAbsorbed: 0,
+      damageAbsorbedOnOthers: 0,
+      shieldsGivenBy: {},
+      shieldsReceivedBy: {},
+      damageAbsorbedBy: {},
+      damageAbsorbedOnOthersBy: {},
+      deaths: 0,
+      deathTime: 0,
+      dps: player.dps,
+      dpsAverage: [0, 0],
+      dpsRolling10sAvg: [0, 0],
+      rdpsDamageReceived: 0,
+      rdpsDamageReceivedSupport: 0,
+      rdpsDamageGiven: 0,
+      incapacitations: [],
+      stagger: 0,
+      unbuffedDamage: 0,
+      unbuffedDps: 0
+    },
+    skillStats: skillStats(player)
+  };
+}
+
+export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
+  const entities = Object.fromEntries(
+    snapshot.players.map((player) => [player.player.name, convertPlayer(player, snapshot)])
+  );
+  return {
+    lastCombatPacket: (snapshot.started_at_ms ?? 0) + snapshot.duration_ms,
+    fightStart: snapshot.started_at_ms ?? 0,
+    localPlayer: snapshot.origin === "demo" ? "Neha" : "",
+    entities,
+    currentBossName: "",
+    currentBoss: null,
+    encounterDamageStats: {
+      totalDamageDealt: snapshot.total_damage,
+      topDamageDealt: Math.max(0, ...snapshot.players.map((player) => player.damage)),
+      totalDamageTaken: 0,
+      topDamageTaken: 0,
+      dps: snapshot.total_dps,
+      mostDamageTakenEntity: { name: "", damageTaken: 0 },
+      buffs: {},
+      debuffs: {},
+      totalShielding: 0,
+      totalEffectiveShielding: 0,
+      appliedShieldBuffs: {},
+      misc: { rdpsValid: false },
+      bossHpLog: {}
+    },
+    duration: snapshot.duration_ms,
+    reset: false,
+    favorite: false,
+    cleared: false,
+    bossOnlyDamage: true
+  };
+}

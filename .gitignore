@@ -1,0 +1,10 @@
+.analysis/
+docs/
+node_modules/
+.svelte-kit/
+dist/
+build/
+target/
+src-tauri/target/
+*.log
+.DS_Store

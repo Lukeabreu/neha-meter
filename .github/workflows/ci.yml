@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Runs on main build the installer, so a newer push must not cancel one midway.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+
+  # Fork and Dependabot pull requests never receive secrets, so the Rust jobs are
+  # skipped there. Anywhere else a missing token is a broken setup and must fail.
+  core-access:
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - id: check
+        env:
+          NEHA_CORE_TOKEN: ${{ secrets.NEHA_CORE_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ -n "$NEHA_CORE_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::NEHA_CORE_TOKEN is not available to this pull request; the app build was skipped."
+          else
+            echo "::error::NEHA_CORE_TOKEN is not set. Add a token with read access to Lukeabreu/neha-core as a repository secret."
+            exit 1
+          fi
+
+  app:
+    needs: core-access
+    if: needs.core-access.outputs.available == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+
+      # Only the public crates.io registry is cached. Caches of a public repository
+      # can be restored from fork pull requests, so ~/.cargo/git and target/, which
+      # hold neha-core sources and build output, must never be cached.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-${{ runner.os }}-
+
+      # The token exists only in this step, as an in-memory git URL rewrite; nothing
+      # is written to disk. Every later cargo call runs offline and never needs it.
+      - name: Fetch dependencies
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.NEHA_CORE_TOKEN }}@github.com/Lukeabreu/neha-core.insteadOf
+          GIT_CONFIG_VALUE_0: ssh://git@github.com/Lukeabreu/neha-core
+        run: |
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+      - name: Bundle installer
+        if: github.event_name != 'pull_request'
+        run: npm run tauri build
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: neha-meter-windows-x64
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14

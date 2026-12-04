@@ -1,0 +1,22 @@
+[package]
+name = "neha-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.5.3", features = [] }
+
+[dependencies]
+log = "0.4.35"
+neha-core = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "9a9bb93a8162b08cb366d53785d179ce153a14b8" }
+serde.workspace = true
+tauri = { version = "2.9.5", features = ["image-png", "tray-icon"] }
+tauri-plugin-log = "2.10.2"
+tokio.workspace = true
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

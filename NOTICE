@@ -1,0 +1,14 @@
+Neha Meter
+Copyright 2026 Lucas Abreu
+
+This project includes modified source code and assets from LOA Logs:
+https://github.com/snoww/loa-logs/tree/6cd6c70d41324d8b94eef7522eaa942ac0ed477b
+
+Original LOA Logs authors: Snow and the LOA Logs contributors.
+Upstream license: GNU General Public License v3.0, retained in LICENSE.
+
+Modifications include Aion2 protocol/capture/aggregation, a new Tauri data adapter, Aion2 class metadata and assets, the Neha name and a purple default theme. The Lost Ark private backend and private protocol dependencies are not included.
+
+Aion2 class images are sourced from NOIA2:
+https://github.com/ZDYoung0519/NOIA2/tree/00fa90340cd6e33710b7d9bca7f884a15278204a/public/aion2/class
+NOIA2 is GPL-3.0-only. The same license applies to this distribution.
