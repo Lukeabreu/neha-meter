@@ -2,7 +2,7 @@
 //! frames seen so far.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -11,7 +11,11 @@ use std::{
 };
 
 use neha_core::{CombatEvent, HitPosition, Player, Skill, TargetKind};
-use neha_protocol::{CombatRecord, DamageRecord, HitSide, IdentityRecord};
+use neha_protocol::{
+    CombatRecord, DamageRecord, HitSide, IdentityRecord, PartyRecord, SpawnRecord,
+};
+
+use crate::encounter::{Boss, Hit};
 
 const UNKNOWN_CLASS: &str = "Unknown";
 
@@ -25,7 +29,8 @@ struct Actor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedMessage {
     LocalPlayer(String),
-    Events(Vec<CombatEvent>),
+    Hits(Vec<Hit>),
+    BossHealth { timestamp_ms: u64, id: u64, hp: u64 },
 }
 
 type Class = (u32, &'static str);
@@ -36,6 +41,10 @@ pub struct CombatFeed {
     // Damage ticks carry ids outside the class lines, hence the class is remembered.
     skill_classes: HashMap<u32, Class>,
     local: Option<u32>,
+    // Names, because the identity frame of another player carries no server to tell two
+    // characters of the same name apart.
+    party: HashSet<String>,
+    bosses: HashMap<u32, Boss>,
     show_others: Arc<AtomicBool>,
     sink: Option<mpsc::Sender<FeedMessage>>,
 }
@@ -46,13 +55,15 @@ impl CombatFeed {
             actors: HashMap::new(),
             skill_classes: HashMap::new(),
             local: None,
+            party: HashSet::new(),
+            bosses: HashMap::new(),
             show_others,
             sink: Some(sink),
         }
     }
 
     pub fn apply(&mut self, records: impl IntoIterator<Item = (u64, CombatRecord)>) {
-        let mut events = Vec::new();
+        let mut hits = Vec::new();
         for (timestamp_ms, record) in records {
             match record {
                 CombatRecord::Identity(identity) => self.identify(identity),
@@ -64,9 +75,9 @@ impl CombatFeed {
                     }
                 }
                 CombatRecord::Damage(damage) => {
-                    let event = self.damage_event(timestamp_ms, &damage);
+                    let hit = self.hit(timestamp_ms, &damage);
                     log::debug!(
-                        "combat: damage actor={} target={} skill={} raw_skill={} damage={} crit={} side={:?} dot={} extra_hits={} extra_hit_damage={} counted={}",
+                        "combat: damage actor={} target={} skill={} raw_skill={} damage={} crit={} side={:?} dot={} extra_hits={} extra_hit_damage={} counted={} boss={}",
                         damage.actor_id,
                         damage.target_id,
                         damage.skill_id,
@@ -77,14 +88,35 @@ impl CombatFeed {
                         damage.over_time,
                         damage.extra_hits,
                         damage.extra_hit_damage,
-                        event.is_some()
+                        hit.as_ref().is_some_and(|hit| hit.event.is_some()),
+                        hit.as_ref().is_some_and(|hit| hit.boss.is_some())
                     );
-                    events.extend(event);
+                    hits.extend(hit);
                 }
+                CombatRecord::Spawn(spawn) => self.spawn(&spawn),
+                CombatRecord::Health(health) => {
+                    if let Some(boss) = self.bosses.get_mut(&health.actor_id) {
+                        boss.hp = u64::from(health.hp);
+                        let message = FeedMessage::BossHealth {
+                            timestamp_ms,
+                            id: boss.id,
+                            hp: boss.hp,
+                        };
+                        // The hit that kills comes ahead of the health it leaves, and the
+                        // meter has to count it before the fight is closed.
+                        self.flush(&mut hits);
+                        self.send(message);
+                    }
+                }
+                CombatRecord::Party(party) => self.join(party),
             }
         }
-        if !events.is_empty() {
-            self.send(FeedMessage::Events(events));
+        self.flush(&mut hits);
+    }
+
+    fn flush(&mut self, hits: &mut Vec<Hit>) {
+        if !hits.is_empty() {
+            self.send(FeedMessage::Hits(std::mem::take(hits)));
         }
     }
 
@@ -119,15 +151,109 @@ impl CombatFeed {
         }
     }
 
-    fn damage_event(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<CombatEvent> {
-        // Party membership is not decoded, so nobody but the local player can be told
-        // apart from a stranger hitting the same target.
-        if self.local.is_some_and(|local| local != damage.actor_id)
-            && !self.show_others.load(Ordering::Relaxed)
-        {
+    fn join(&mut self, record: PartyRecord) {
+        match record {
+            PartyRecord::Roster(members) => {
+                let party: HashSet<String> =
+                    members.into_iter().map(|member| member.name).collect();
+                if party != self.party {
+                    self.party = party;
+                    self.log_party();
+                }
+            }
+            PartyRecord::Member(member) => {
+                if self.party.insert(member.name.clone()) {
+                    log::info!("combat: party member joined: {}", member.name);
+                    self.log_party();
+                }
+            }
+            PartyRecord::Left => {
+                if !self.party.is_empty() {
+                    log::info!("combat: party left");
+                    self.party.clear();
+                }
+            }
+        }
+    }
+
+    fn log_party(&self) {
+        let mut names: Vec<&str> = self.party.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        let unseen: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| !self.actors.values().any(|actor| actor.name == *name))
+            .collect();
+        log::info!(
+            "combat: party [{}], no identity frame yet for [{}]",
+            names.join(", "),
+            unseen.join(", ")
+        );
+    }
+
+    fn spawn(&mut self, spawn: &SpawnRecord) {
+        let npc = match spawn.owner {
+            None => neha_catalog::npc(spawn.npc_code),
+            Some(_) => None,
+        };
+        let Some(npc) = npc.filter(|npc| npc.boss || spawn.boss) else {
+            // The id may have belonged to a boss of a zone left behind.
+            self.bosses.remove(&spawn.actor_id);
+            return;
+        };
+        log::info!(
+            "combat: boss spawn actor={} npc={} name={} hp={}/{} listed={} graded={}",
+            spawn.actor_id,
+            spawn.npc_code,
+            npc.name,
+            spawn.hp,
+            spawn.max_hp,
+            npc.boss,
+            spawn.boss
+        );
+        let boss = Boss {
+            id: u64::from(spawn.actor_id),
+            name: npc.name.to_owned(),
+            hp: u64::from(spawn.hp),
+            max_hp: u64::from(spawn.max_hp),
+        };
+        self.bosses.insert(spawn.actor_id, boss);
+    }
+
+    fn hit(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<Hit> {
+        let boss = self
+            .bosses
+            .get(&damage.target_id)
+            // A dead boss still takes the ticks that were under way, and what a boss
+            // does to itself is not an attack on it.
+            .filter(|boss| boss.hp > 0 && damage.actor_id != damage.target_id)
+            .cloned();
+        let event = self.damage_event(timestamp_ms, damage, boss.is_some());
+        (boss.is_some() || event.is_some()).then_some(Hit {
+            timestamp_ms,
+            boss,
+            event,
+        })
+    }
+
+    fn counts(&self, actor_id: u32, actor: Option<&Actor>) -> bool {
+        // Until the local player is known nobody can be told apart from a stranger
+        // hitting the same target.
+        self.local.is_none_or(|local| local == actor_id)
+            || actor.is_some_and(|actor| self.party.contains(&actor.name))
+            || self.show_others.load(Ordering::Relaxed)
+    }
+
+    fn damage_event(
+        &mut self,
+        timestamp_ms: u64,
+        damage: &DamageRecord,
+        on_boss: bool,
+    ) -> Option<CombatEvent> {
+        let actor = self.actors.get(&damage.actor_id);
+        if !self.counts(damage.actor_id, actor) {
             return None;
         }
-        let actor = self.actors.get(&damage.actor_id);
         // An unnamed actor hitting a known player is a monster. Against any other
         // target it may be a player whose identity frame has not arrived yet.
         if actor.is_none() && self.actors.contains_key(&damage.target_id) {
@@ -153,7 +279,11 @@ impl CombatFeed {
             },
             skill: skill(damage),
             target_id: u64::from(damage.target_id),
-            target_kind: TargetKind::Normal,
+            target_kind: if on_boss {
+                TargetKind::Boss
+            } else {
+                TargetKind::Normal
+            },
             damage: u64::from(damage.damage),
             critical: damage.critical,
             position: damage.side.map(|side| match side {
@@ -219,7 +349,10 @@ fn class_of_skill(raw_skill_id: u32) -> Option<Class> {
 
 #[cfg(test)]
 mod tests {
+    use neha_protocol::{HealthRecord, PartyMember, PartyRecord, SpawnRecord};
+
     use super::*;
+    use crate::encounter::Boss;
 
     fn identity(actor_id: u32, name: &str, job: u8, local: bool) -> (u64, CombatRecord) {
         (
@@ -272,15 +405,98 @@ mod tests {
             .collect()
     }
 
+    const AULDOR: u32 = 17_953;
+    const AULDOR_CODE: u32 = 2_320_218;
+    const RAUR_CODE: u32 = 2_320_206;
+    const SCARECROW_CODE: u32 = 2_500_075;
+    const UNNAMED_CODE: u32 = 2_400_035;
+
+    fn spawn(actor_id: u32, npc_code: u32, boss: bool) -> (u64, CombatRecord) {
+        (
+            1,
+            CombatRecord::Spawn(SpawnRecord {
+                actor_id,
+                npc_code,
+                boss,
+                hp: 1_000,
+                max_hp: 1_000,
+                owner: None,
+            }),
+        )
+    }
+
+    fn health(actor_id: u32, hp: u32) -> (u64, CombatRecord) {
+        (15, CombatRecord::Health(HealthRecord { actor_id, hp }))
+    }
+
+    fn member(name: &str) -> PartyMember {
+        PartyMember {
+            slot: 1,
+            character_id: 7,
+            server: 2_403,
+            name: name.to_owned(),
+            job: 20,
+            level: 45,
+        }
+    }
+
+    fn roster(names: &[&str]) -> (u64, CombatRecord) {
+        let members = names.iter().map(|name| member(name)).collect();
+        (1, CombatRecord::Party(PartyRecord::Roster(members)))
+    }
+
+    fn party(record: PartyRecord) -> (u64, CombatRecord) {
+        (1, CombatRecord::Party(record))
+    }
+
+    fn auldor(hp: u64) -> Boss {
+        Boss {
+            id: u64::from(AULDOR),
+            name: "Divine Auldor".to_owned(),
+            hp,
+            max_hp: 1_000,
+        }
+    }
+
     struct Received(mpsc::Receiver<FeedMessage>);
 
     impl Received {
-        fn next_events(&self) -> Option<Vec<CombatEvent>> {
+        fn next_hits(&self) -> Option<Vec<Hit>> {
             self.0.try_iter().find_map(|message| match message {
-                FeedMessage::Events(events) => Some(events),
-                FeedMessage::LocalPlayer(_) => None,
+                FeedMessage::Hits(hits) => Some(hits),
+                FeedMessage::LocalPlayer(_) | FeedMessage::BossHealth { .. } => None,
             })
         }
+
+        fn next_events(&self) -> Option<Vec<CombatEvent>> {
+            self.next_hits()
+                .map(|hits| hits.into_iter().filter_map(|hit| hit.event).collect())
+        }
+
+        fn sources(&self) -> Vec<u64> {
+            self.next_events()
+                .unwrap_or_default()
+                .iter()
+                .map(|event| event.source.id)
+                .collect()
+        }
+
+        /// The boss each reported hit landed on, and whether the hit was counted.
+        fn bosses(&self) -> Vec<(Option<Boss>, bool)> {
+            self.next_hits()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|hit| (hit.boss, hit.event.is_some()))
+                .collect()
+        }
+    }
+
+    fn party_of_three() -> [(u64, CombatRecord); 3] {
+        [
+            identity(300, "Neha", 26, true),
+            identity(301, "Kael", 7, false),
+            identity(302, "Mira", 14, false),
+        ]
     }
 
     fn feed() -> (CombatFeed, Received) {
@@ -448,6 +664,209 @@ mod tests {
             .map(|event| event.source.id)
             .collect();
         assert_eq!(sources, [301, 300]);
+    }
+
+    #[test]
+    fn party_members_count_and_strangers_do_not() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael"]),
+            hit(10, 301, 9_001, 500),
+            hit(11, 302, 9_001, 800),
+            hit(12, 300, 9_001, 100),
+        ]);
+
+        assert_eq!(events.sources(), [301, 300]);
+    }
+
+    #[test]
+    fn member_who_joins_counts_from_then_on() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha"]),
+            hit(10, 301, 9_001, 500),
+            party(PartyRecord::Member(member("Kael"))),
+            hit(11, 301, 9_001, 800),
+            hit(12, 302, 9_001, 100),
+        ]);
+
+        let counted: Vec<u64> = events
+            .next_events()
+            .unwrap()
+            .iter()
+            .map(|event| event.damage)
+            .collect();
+        assert_eq!(counted, [800]);
+    }
+
+    #[test]
+    fn new_roster_replaces_the_party() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael"]),
+            roster(&["Neha", "Mira"]),
+            hit(10, 301, 9_001, 500),
+            hit(11, 302, 9_001, 800),
+        ]);
+
+        assert_eq!(events.sources(), [302]);
+    }
+
+    #[test]
+    fn leaving_the_party_keeps_only_the_local_player() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael"]),
+            party(PartyRecord::Left),
+            hit(10, 301, 9_001, 500),
+            hit(11, 300, 9_001, 100),
+        ]);
+
+        assert_eq!(events.sources(), [300]);
+    }
+
+    #[test]
+    fn hit_on_a_boss_names_it_and_counts_as_boss_damage() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            identity(300, "Neha", 26, true),
+            spawn(AULDOR, AULDOR_CODE, true),
+            hit(10, 300, AULDOR, 100),
+            hit(11, 300, 9_001, 100),
+        ]);
+
+        let hits = events.next_hits().unwrap();
+        assert_eq!(hits[0].boss, Some(auldor(1_000)));
+        assert_eq!(
+            hits[0].event.as_ref().map(|event| event.target_kind),
+            Some(TargetKind::Boss)
+        );
+        assert_eq!(hits[1].boss, None);
+        assert_eq!(
+            hits[1].event.as_ref().map(|event| event.target_kind),
+            Some(TargetKind::Normal)
+        );
+    }
+
+    #[test]
+    fn stranger_hitting_a_boss_is_reported_without_being_counted() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            identity(300, "Neha", 26, true),
+            spawn(AULDOR, AULDOR_CODE, true),
+            hit(10, 778, 9_001, 500),
+            hit(11, 778, AULDOR, 500),
+        ]);
+
+        assert_eq!(events.bosses(), [(Some(auldor(1_000)), false)]);
+    }
+
+    #[test]
+    fn boss_health_is_sent_between_the_hits_around_it() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            hit(10, 300, AULDOR, 100),
+            health(AULDOR, 640),
+            health(9_001, 5),
+            hit(20, 300, AULDOR, 100),
+        ]);
+
+        let messages: Vec<FeedMessage> = events.0.try_iter().collect();
+        let [
+            FeedMessage::Hits(before),
+            FeedMessage::BossHealth {
+                timestamp_ms: 15,
+                id,
+                hp: 640,
+            },
+            FeedMessage::Hits(after),
+        ] = messages.as_slice()
+        else {
+            panic!("unexpected messages: {messages:?}");
+        };
+        assert_eq!(*id, u64::from(AULDOR));
+        assert_eq!(before[0].boss, Some(auldor(1_000)));
+        assert_eq!(after[0].boss, Some(auldor(640)));
+    }
+
+    #[test]
+    fn dead_boss_takes_no_more_boss_hits() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            health(AULDOR, 0),
+            hit(20, 300, AULDOR, 100),
+        ]);
+
+        assert_eq!(events.bosses(), [(None, true)]);
+    }
+
+    #[test]
+    fn boss_is_decided_by_the_table_or_by_the_grade_of_a_named_npc() {
+        let expected = [
+            (RAUR_CODE, false, true),
+            (SCARECROW_CODE, true, true),
+            (SCARECROW_CODE, false, false),
+            (UNNAMED_CODE, true, false),
+        ];
+        for (npc_code, grade, boss) in expected {
+            let (mut feed, events) = feed();
+            feed.apply([spawn(500, npc_code, grade), hit(10, 300, 500, 100)]);
+            assert_eq!(
+                events.bosses()[0].0.is_some(),
+                boss,
+                "npc {npc_code} grade {grade}"
+            );
+        }
+    }
+
+    #[test]
+    fn summoned_actor_is_never_a_boss() {
+        let (mut feed, events) = feed();
+        let (timestamp_ms, CombatRecord::Spawn(summon)) = spawn(500, AULDOR_CODE, true) else {
+            unreachable!()
+        };
+        feed.apply([
+            (
+                timestamp_ms,
+                CombatRecord::Spawn(SpawnRecord {
+                    owner: Some("Kael".to_owned()),
+                    ..summon
+                }),
+            ),
+            hit(10, 300, 500, 100),
+        ]);
+
+        assert_eq!(events.bosses(), [(None, true)]);
+    }
+
+    #[test]
+    fn actor_id_taken_by_a_common_spawn_stops_being_a_boss() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            spawn(AULDOR, UNNAMED_CODE, false),
+            hit(10, 300, AULDOR, 100),
+        ]);
+
+        assert_eq!(events.bosses(), [(None, true)]);
+    }
+
+    #[test]
+    fn boss_acting_on_itself_is_not_a_hit_on_it() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            identity(300, "Neha", 26, true),
+            spawn(AULDOR, AULDOR_CODE, true),
+            hit(10, AULDOR, AULDOR, 100),
+        ]);
+
+        assert_eq!(events.next_hits(), None);
     }
 
     #[test]

@@ -7,7 +7,7 @@ import {
 } from "#lib/types.ts";
 import { unknownAion2Class } from "./classes";
 import { skillIconFile } from "./skillIcons";
-import type { NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
+import type { NehaBoss, NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
 
 function skillStats(player: NehaPlayerSnapshot): SkillStats {
   return {
@@ -54,34 +54,70 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
 }
 
 function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Entity {
+  const entity = emptyEntity(snapshot);
   return {
-    lastUpdate: (snapshot.started_at_ms ?? 0) + snapshot.duration_ms,
+    ...entity,
     id: player.player.id,
-    npcId: 0,
     name: player.player.name,
     characterId: String(player.player.id),
     entityType: EntityType.PLAYER,
     classId: player.player.class_id ?? unknownAion2Class.id,
     class: player.player.class_name,
+    skills: Object.fromEntries(
+      player.skills.map((skill) => [skill.skill.id, convertSkill(skill, snapshot.duration_ms)])
+    ),
+    damageStats: {
+      ...entity.damageStats,
+      damageDealt: player.damage,
+      backAttackDamage: player.back_damage,
+      frontAttackDamage: player.front_damage,
+      critDamage: player.critical_damage,
+      dps: player.dps
+    },
+    skillStats: skillStats(player)
+  };
+}
+
+function convertBoss(boss: NehaBoss, snapshot: NehaSnapshot): Entity {
+  return {
+    ...emptyEntity(snapshot),
+    id: boss.id,
+    name: boss.name,
+    characterId: String(boss.id),
+    entityType: EntityType.BOSS,
+    currentHp: boss.hp,
+    maxHp: boss.max_hp,
+    isDead: boss.hp === 0
+  };
+}
+
+function emptyEntity(snapshot: NehaSnapshot): Entity {
+  return {
+    lastUpdate: (snapshot.started_at_ms ?? 0) + snapshot.duration_ms,
+    id: 0,
+    npcId: 0,
+    name: "",
+    characterId: "",
+    entityType: EntityType.UNKNOWN,
+    classId: 0,
+    class: "",
     gearScore: 0,
     currentHp: 0,
     maxHp: 0,
     currentShield: 0,
     isDead: false,
-    skills: Object.fromEntries(
-      player.skills.map((skill) => [skill.skill.id, convertSkill(skill, snapshot.duration_ms)])
-    ),
+    skills: {},
     damageStats: {
-      damageDealt: player.damage,
+      damageDealt: 0,
       damageTaken: 0,
       buffedBy: {},
       debuffedBy: {},
       buffedBySupport: 0,
       buffedByIdentity: 0,
       debuffedBySupport: 0,
-      backAttackDamage: player.back_damage,
-      frontAttackDamage: player.front_damage,
-      critDamage: player.critical_damage,
+      backAttackDamage: 0,
+      frontAttackDamage: 0,
+      critDamage: 0,
       shieldsGiven: 0,
       shieldsReceived: 0,
       damageAbsorbed: 0,
@@ -92,7 +128,7 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
       damageAbsorbedOnOthersBy: {},
       deaths: 0,
       deathTime: 0,
-      dps: player.dps,
+      dps: 0,
       dpsAverage: [0, 0],
       dpsRolling10sAvg: [0, 0],
       rdpsDamageReceived: 0,
@@ -103,7 +139,7 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
       unbuffedDamage: 0,
       unbuffedDps: 0
     },
-    skillStats: skillStats(player)
+    skillStats: { casts: 0, hits: 0, crits: 0, backAttacks: 0, frontAttacks: 0, counters: 0 }
   };
 }
 
@@ -116,8 +152,8 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
     fightStart: snapshot.started_at_ms ?? 0,
     localPlayer: snapshot.local_player ?? "",
     entities,
-    currentBossName: "",
-    currentBoss: null,
+    currentBossName: snapshot.boss?.name ?? "",
+    currentBoss: snapshot.boss ? convertBoss(snapshot.boss, snapshot) : null,
     encounterDamageStats: {
       totalDamageDealt: snapshot.total_damage,
       topDamageDealt: Math.max(0, ...snapshot.players.map((player) => player.damage)),
@@ -136,7 +172,7 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
     duration: snapshot.duration_ms,
     reset: false,
     favorite: false,
-    cleared: false,
+    cleared: snapshot.cleared,
     bossOnlyDamage: true
   };
 }

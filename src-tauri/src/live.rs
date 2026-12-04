@@ -47,7 +47,11 @@ const DECODED_OPCODES: [[u8; 2]; 5] = [
     [0x44, 0x36],
     [0x45, 0x36],
 ];
+// Second byte of every party opcode. The frame that tells another member left has not
+// been found yet, so the ones without a layout go to the log to be looked for.
+const PARTY_FAMILY: u8 = 0x97;
 const UNDECODED_LOGGED_PER_OPCODE: u32 = 16;
+const PARTY_LOGGED_PER_OPCODE: u32 = 64;
 const UNDECODED_LOGGED_BYTES: usize = 96;
 const MAX_FLOWS: usize = 512;
 const STALE_FLOW_MS: u64 = 60_000;
@@ -252,13 +256,20 @@ impl FlowState {
     fn decode(&mut self, frame: &GameFrame, timestamp_ms: u64) -> Vec<(u64, CombatRecord)> {
         let records = decode_frame(frame);
         self.records += records.len() as u64;
-        if records.is_empty() && DECODED_OPCODES.contains(&frame.opcode) {
+        let party = frame.opcode[1] == PARTY_FAMILY;
+        if records.is_empty() && (party || DECODED_OPCODES.contains(&frame.opcode)) {
+            let (level, logged) = if party {
+                (log::Level::Info, PARTY_LOGGED_PER_OPCODE)
+            } else {
+                (log::Level::Debug, UNDECODED_LOGGED_PER_OPCODE)
+            };
             let seen = self.undecoded.entry(frame.opcode).or_default();
             *seen += 1;
-            if *seen <= UNDECODED_LOGGED_PER_OPCODE {
+            if *seen <= logged {
                 let shown = &frame.payload[..frame.payload.len().min(UNDECODED_LOGGED_BYTES)];
                 let hex: String = shown.iter().map(|byte| format!("{byte:02X}")).collect();
-                log::debug!(
+                log::log!(
+                    level,
                     "capture: undecoded {:02X}{:02X} len={} payload={hex}",
                     frame.opcode[0],
                     frame.opcode[1],
@@ -669,8 +680,11 @@ mod tests {
         let mut local_player = None;
         for message in events.try_iter() {
             match message {
-                FeedMessage::Events(batch) => received.extend(batch),
+                FeedMessage::Hits(hits) => {
+                    received.extend(hits.into_iter().filter_map(|hit| hit.event));
+                }
                 FeedMessage::LocalPlayer(name) => local_player = Some(name),
+                FeedMessage::BossHealth { .. } => {}
             }
         }
         assert_eq!(local_player.as_deref(), Some("Neha"));
@@ -696,6 +710,18 @@ mod tests {
         let state = &tracker.flows[&stream.flow];
         assert_eq!(state.records, 3);
         assert_eq!(state.undecoded[&[0x04, 0x38]], 1);
+        assert_eq!(state.undecoded.len(), 1);
+    }
+
+    #[test]
+    fn party_frames_without_a_layout_are_counted_as_undecoded() {
+        let mut tracker = tracker(scratch_dir("party"), false);
+        let mut stream = Stream::new("203.0.113.7:13328");
+        tracker.push(stream.segment(frame([0x1D, 0x97], &[1, 2, 3])));
+        tracker.push(stream.segment(frame([0x1D, 0x96], &[1, 2, 3])));
+
+        let state = &tracker.flows[&stream.flow];
+        assert_eq!(state.undecoded[&[0x1D, 0x97]], 1);
         assert_eq!(state.undecoded.len(), 1);
     }
 
