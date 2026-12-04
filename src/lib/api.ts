@@ -294,6 +294,9 @@ export const onEncounterUpdate = (handler: (event: EncounterEvent) => void) =>
     handler({ event: "encounter-update", payload: toUpstreamEncounter(snapshot) });
   });
 
+// Fires for every snapshot without converting it, for listeners that only care that combat is happening.
+export const onCombatActivity = (handler: () => void) => listen("encounter-update", handler);
+
 export const onPartyUpdate = (handler: (event: PartyEvent) => void) => listen("party-update", handler);
 
 export const onInvalidDamage = (handler: () => void) => listen("invalid-damage", handler);

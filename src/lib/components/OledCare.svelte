@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
 
+  import { onCombatActivity } from "#lib/api.ts";
   import { settings } from "#lib/stores.svelte.ts";
 
-  let { active, children }: { active: boolean; children?: Snippet } = $props();
+  // `active` keeps the overlay awake for reasons other than combat, such as an edit mode.
+  let { active = false, children }: { active?: boolean; children?: Snippet } = $props();
 
   const idleDelayMs = 30_000;
   const shiftIntervalMs = 300_000;
@@ -45,11 +47,24 @@
       now = Date.now();
     }, 1000);
 
+    // Combat counts as activity through the snapshots themselves: the raid flag never
+    // drops once a fight has started, so it cannot tell when the overlay went quiet.
+    let disposed = false;
+    let stopCombat: (() => void) | undefined;
+    if ("__TAURI_INTERNALS__" in window) {
+      void onCombatActivity(markActivity).then((unlisten) => {
+        if (disposed) unlisten();
+        else stopCombat = unlisten;
+      });
+    }
+
     window.addEventListener("pointermove", markActivity, { passive: true });
     window.addEventListener("pointerdown", markActivity, { passive: true });
     window.addEventListener("keydown", markActivity);
 
     return () => {
+      disposed = true;
+      stopCombat?.();
       clearInterval(interval);
       window.removeEventListener("pointermove", markActivity);
       window.removeEventListener("pointerdown", markActivity);
