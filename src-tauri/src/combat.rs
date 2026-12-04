@@ -110,10 +110,7 @@ impl CombatFeed {
         Some(CombatEvent {
             timestamp_ms,
             source,
-            skill: Skill {
-                id: damage.skill_id,
-                name: damage.skill_id.to_string(),
-            },
+            skill: skill(damage),
             target_id: u64::from(damage.target_id),
             target_kind: TargetKind::Normal,
             damage: u64::from(damage.damage),
@@ -123,6 +120,21 @@ impl CombatFeed {
                 HitSide::Front => HitPosition::Front,
             }),
         })
+    }
+}
+
+// The raw id is what the catalog knows; the decoder's rounded id would merge skills that
+// only share a line, such as a class's basic attack and its weapon passive.
+fn skill(damage: &DamageRecord) -> Skill {
+    match neha_catalog::skill(damage.raw_skill_id) {
+        Some(skill) => Skill {
+            id: skill.id,
+            name: skill.name.to_owned(),
+        },
+        None => Skill {
+            id: damage.skill_id,
+            name: damage.skill_id.to_string(),
+        },
     }
 }
 
@@ -220,12 +232,57 @@ mod tests {
                 class_name: "Sorcerer".to_owned(),
             }
         );
-        assert_eq!(event.skill.id, 11_020_000);
+        assert_eq!(
+            event.skill,
+            Skill {
+                id: 11_020_000,
+                name: "Keen Strike".to_owned(),
+            }
+        );
         assert_eq!(event.target_id, 9_001);
         // Repeated per-hit values are reported by the decoder but not added.
         assert_eq!(event.damage, 1_234);
         assert!(event.critical);
         assert_eq!(event.position, Some(HitPosition::Back));
+    }
+
+    #[test]
+    fn skill_is_named_from_the_raw_id_and_falls_back_to_the_number() {
+        let (mut feed, events) = feed();
+        let with_skill = |skill_id, raw_skill_id| {
+            let (timestamp_ms, record) = hit(10, 301, 9_001, 100);
+            let CombatRecord::Damage(damage) = record else {
+                unreachable!()
+            };
+            (
+                timestamp_ms,
+                CombatRecord::Damage(DamageRecord {
+                    skill_id,
+                    raw_skill_id,
+                    ..damage
+                }),
+            )
+        };
+        feed.apply([
+            with_skill(11_000_000, 11_000_001),
+            with_skill(11_010_000, 11_010_020),
+            with_skill(299_990_000, 299_990_345),
+        ]);
+
+        let skills: Vec<(u32, String)> = events
+            .next_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| (event.skill.id, event.skill.name))
+            .collect();
+        assert_eq!(
+            skills,
+            [
+                (11_000_001, "Basic Attack".to_owned()),
+                (11_010_000, "Rending Blow".to_owned()),
+                (299_990_000, "299990000".to_owned()),
+            ]
+        );
     }
 
     #[test]
