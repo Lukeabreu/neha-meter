@@ -6,6 +6,7 @@ import {
   type SkillStats
 } from "#lib/types.ts";
 import { unknownAion2Class } from "./classes";
+import { skillIconFile } from "./skillIcons";
 import type { NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
 
 function skillStats(player: NehaPlayerSnapshot): SkillStats {
@@ -23,7 +24,7 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
   return {
     id: skill.skill.id,
     name: skill.skill.name,
-    icon: "",
+    icon: skillIconFile(skill.skill.id),
     totalDamage: skill.damage,
     maxDamage: skill.max_hit,
     maxDamageCast: 0,
