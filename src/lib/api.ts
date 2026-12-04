@@ -294,8 +294,14 @@ export const onEncounterUpdate = (handler: (event: EncounterEvent) => void) =>
     handler({ event: "encounter-update", payload: toUpstreamEncounter(snapshot) });
   });
 
-// Fires for every snapshot without converting it, for listeners that only care that combat is happening.
-export const onCombatActivity = (handler: () => void) => listen("encounter-update", handler);
+const isRunning = (snapshot: NehaSnapshot) => snapshot.status === "active" && !snapshot.ended;
+
+// Fires without converting the snapshot, for listeners that only care that combat is happening.
+// The snapshot that closes an encounter arrives a minute after the last hit and is not combat.
+export const onCombatActivity = (handler: () => void) =>
+  listen<NehaSnapshot>("encounter-update", (event) => {
+    if (!event.payload.ended) handler();
+  });
 
 export const onPartyUpdate = (handler: (event: PartyEvent) => void) => listen("party-update", handler);
 
@@ -308,7 +314,7 @@ export const onZoneChange = (handler: (event: ZoneChangeEvent) => void) => liste
 export const onRaidStart = (handler: () => void) => {
   let active = false;
   return listenSnapshots((snapshot) => {
-    const nowActive = snapshot.status === "active";
+    const nowActive = isRunning(snapshot);
     if (nowActive && !active) handler();
     active = nowActive;
   });
@@ -320,7 +326,15 @@ export const onToggleMeterPause = (handler: () => void) => listen("toggle-meter-
 
 export const onSaveEncounter = (handler: () => void) => listen("save-encounter", handler);
 
-export const onPhaseTransition = (handler: (event: { payload: number }) => void) => listen("phase-transition", handler);
+// The end of an encounter travels on the snapshot instead of a one-shot event, so a window
+// that loads after the fight still learns it is over. Code 0 is an end without a toast.
+export const onPhaseTransition = (handler: (event: { payload: number }) => void) => {
+  let ended = false;
+  return listenSnapshots((snapshot) => {
+    if (snapshot.ended && !ended) handler({ payload: 0 });
+    ended = snapshot.ended;
+  });
+};
 
 export const onAdmin = (handler: () => void) => listen("admin", handler);
 
