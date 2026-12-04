@@ -41,6 +41,8 @@ export interface LogsBreakdown extends BreakdownBase {
 export interface GeneralSettings {
   startLoaOnStart: boolean;
   lowPerformanceMode: boolean;
+  oledFade: boolean;
+  oledShift: boolean;
   showNames: boolean;
   showGearScore: boolean;
   hideNames: boolean;
@@ -144,6 +146,8 @@ export const defaultSettings: AppSettings = {
   general: {
     startLoaOnStart: false,
     lowPerformanceMode: false,
+    oledFade: false,
+    oledShift: false,
     showNames: true,
     showGearScore: true,
     hideNames: false,

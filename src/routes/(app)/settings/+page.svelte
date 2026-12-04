@@ -293,6 +293,18 @@
         )}
         {@render settingOption(
           "general",
+          "oledFade",
+          "OLED Idle Fade",
+          "Fade the live and mini overlays after 30 seconds without combat or interaction."
+        )}
+        {@render settingOption(
+          "general",
+          "oledShift",
+          "OLED Pixel Shift",
+          "Move an idle overlay by one pixel every five minutes to reduce static image retention."
+        )}
+        {@render settingOption(
+          "general",
           "showNames",
           "Show Player Names",
           "Show player names if it's loaded. If disabled, it will show the class name (e.g. Arcanist)."

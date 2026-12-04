@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { settings } from "#lib/stores.svelte.ts";
+  import OledCare from "#lib/components/OledCare.svelte";
+  import { misc, settings } from "#lib/stores.svelte.ts";
   import { setup } from "#lib/utils/setup.ts";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { onMount } from "svelte";
@@ -27,5 +28,7 @@
     ? 'rounded border-2 border-red-500 '
     : ''}"
 >
-  {@render children?.()}
+  <OledCare active={misc.raidInProgress || settings.app.general.miniEdit}>
+    {@render children?.()}
+  </OledCare>
 </div>

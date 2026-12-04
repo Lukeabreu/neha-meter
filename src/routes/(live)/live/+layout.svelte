@@ -1,6 +1,7 @@
 <script lang="ts">
+  import OledCare from "#lib/components/OledCare.svelte";
   import Toaster from "#lib/components/Toaster.svelte";
-  import { settings } from "#lib/stores.svelte.ts";
+  import { misc, settings } from "#lib/stores.svelte.ts";
   import { setup } from "#lib/utils/setup.ts";
   import { onMount } from "svelte";
 
@@ -17,7 +18,9 @@
     ? 'bg-neutral-900/25'
     : 'bg-neutral-900/95'}"
 >
-  {@render children?.()}
+  <OledCare active={misc.raidInProgress}>
+    {@render children?.()}
+  </OledCare>
 </div>
 
 <style lang="postcss">
