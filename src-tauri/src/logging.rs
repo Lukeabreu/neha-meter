@@ -36,9 +36,10 @@ pub fn install_panic_hook() {
 pub fn log_startup(app: &tauri::App) {
     let package = app.package_info();
     log::info!(
-        "{} {} starting on {} {} ({} build)",
+        "{} {} ({}) starting on {} {} ({} build)",
         package.name,
         package.version,
+        env!("NEHA_BUILD_COMMIT"),
         std::env::consts::OS,
         std::env::consts::ARCH,
         if cfg!(debug_assertions) {
