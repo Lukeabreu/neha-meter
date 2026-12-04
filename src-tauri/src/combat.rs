@@ -1,7 +1,14 @@
 //! Turns decoded protocol records into meter events, naming actors from the identity
 //! frames seen so far.
 
-use std::{collections::HashMap, sync::mpsc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
 
 use neha_core::{CombatEvent, HitPosition, Player, Skill, TargetKind};
 use neha_protocol::{CombatRecord, DamageRecord, HitSide, IdentityRecord};
@@ -28,14 +35,18 @@ pub struct CombatFeed {
     // Identity frames only come with a zone load, so an actor met mid-zone has no job.
     // Damage ticks carry ids outside the class lines, hence the class is remembered.
     skill_classes: HashMap<u32, Class>,
+    local: Option<u32>,
+    show_others: Arc<AtomicBool>,
     sink: Option<mpsc::Sender<FeedMessage>>,
 }
 
 impl CombatFeed {
-    pub fn new(sink: mpsc::Sender<FeedMessage>) -> Self {
+    pub fn new(sink: mpsc::Sender<FeedMessage>, show_others: Arc<AtomicBool>) -> Self {
         Self {
             actors: HashMap::new(),
             skill_classes: HashMap::new(),
+            local: None,
+            show_others,
             sink: Some(sink),
         }
     }
@@ -45,6 +56,13 @@ impl CombatFeed {
         for (timestamp_ms, record) in records {
             match record {
                 CombatRecord::Identity(identity) => self.identify(identity),
+                // An identity frame names the same actor and more, so it is never overruled.
+                CombatRecord::LocalActor(actor_id) => {
+                    if self.local.is_none() {
+                        log::info!("combat: local actor={actor_id} from its stats frame");
+                        self.local = Some(actor_id);
+                    }
+                }
                 CombatRecord::Damage(damage) => {
                     let event = self.damage_event(timestamp_ms, &damage);
                     log::debug!(
@@ -94,6 +112,7 @@ impl CombatFeed {
                 actor.local
             );
             if actor.local {
+                self.local = Some(identity.actor_id);
                 self.send(FeedMessage::LocalPlayer(actor.name.clone()));
             }
             self.actors.insert(identity.actor_id, actor);
@@ -101,6 +120,13 @@ impl CombatFeed {
     }
 
     fn damage_event(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<CombatEvent> {
+        // Party membership is not decoded, so nobody but the local player can be told
+        // apart from a stranger hitting the same target.
+        if self.local.is_some_and(|local| local != damage.actor_id)
+            && !self.show_others.load(Ordering::Relaxed)
+        {
+            return None;
+        }
         let actor = self.actors.get(&damage.actor_id);
         // An unnamed actor hitting a known player is a monster. Against any other
         // target it may be a player whose identity frame has not arrived yet.
@@ -161,10 +187,10 @@ fn class(id: u32) -> Option<Class> {
         13 => "Assassin",
         14 => "Ranger",
         15 => "Sorcerer",
-        16 => "Elementalist",
+        16 => "Spiritmaster",
         17 => "Cleric",
         18 => "Chanter",
-        19 => "Fighter",
+        19 => "Brawler",
         _ => return None,
     };
     Some((id, name))
@@ -258,8 +284,13 @@ mod tests {
     }
 
     fn feed() -> (CombatFeed, Received) {
+        feed_showing_others(false)
+    }
+
+    fn feed_showing_others(show_others: bool) -> (CombatFeed, Received) {
         let (sink, messages) = mpsc::channel();
-        (CombatFeed::new(sink), Received(messages))
+        let feed = CombatFeed::new(sink, Arc::new(AtomicBool::new(show_others)));
+        (feed, Received(messages))
     }
 
     #[test]
@@ -337,7 +368,7 @@ mod tests {
     fn unknown_actor_is_dropped_only_when_it_hits_a_known_player() {
         let (mut feed, events) = feed();
         feed.apply([
-            identity(300, "Neha", 26, true),
+            identity(300, "Neha", 26, false),
             hit(10, 777, 300, 500),
             hit(11, 778, 9_001, 800),
         ]);
@@ -346,6 +377,77 @@ mod tests {
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].source.id, 778);
         assert_eq!(batch[0].source.name, "#778");
+    }
+
+    #[test]
+    fn other_players_are_left_out_once_the_local_player_is_known() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            identity(300, "Neha", 26, true),
+            identity(301, "Kael", 7, false),
+            hit(10, 301, 9_001, 500),
+            hit(11, 778, 9_001, 800),
+            hit(12, 300, 9_001, 100),
+        ]);
+
+        let sources: Vec<u64> = events
+            .next_events()
+            .unwrap()
+            .iter()
+            .map(|event| event.source.id)
+            .collect();
+        assert_eq!(sources, [300]);
+    }
+
+    #[test]
+    fn local_actor_known_without_a_name_keeps_strangers_out() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            (1, CombatRecord::LocalActor(5_076)),
+            skill_hit(778, 16_001_101),
+            skill_hit(5_076, 13_043_450),
+        ]);
+
+        let batch = events.next_events().unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(
+            (batch[0].source.id, batch[0].source.class_name.as_str()),
+            (5_076, "Assassin")
+        );
+    }
+
+    #[test]
+    fn identity_frame_decides_the_local_actor_over_the_stats_frame() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            identity(300, "Neha", 26, true),
+            (1, CombatRecord::LocalActor(5_076)),
+            hit(10, 5_076, 9_001, 500),
+            hit(11, 300, 9_001, 100),
+        ]);
+
+        let batch = events.next_events().unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].source.id, 300);
+    }
+
+    #[test]
+    fn other_players_count_when_they_are_asked_for() {
+        let (mut feed, events) = feed_showing_others(true);
+        feed.apply([
+            identity(300, "Neha", 26, true),
+            identity(301, "Kael", 7, false),
+            hit(10, 301, 9_001, 500),
+            hit(11, 300, 9_001, 100),
+        ]);
+
+        let sources: Vec<u64> = events
+            .next_events()
+            .unwrap()
+            .iter()
+            .map(|event| event.source.id)
+            .collect();
+        assert_eq!(sources, [301, 300]);
     }
 
     #[test]

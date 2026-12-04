@@ -381,13 +381,26 @@ fn reset_meter_window(app: &AppHandle) {
     logging::log_window(&window);
 }
 
-fn build_tray(app: &tauri::App, mode: &live::Mode, record: Arc<AtomicBool>) -> tauri::Result<()> {
+fn build_tray(
+    app: &tauri::App,
+    mode: &live::Mode,
+    record: Arc<AtomicBool>,
+    show_others: Arc<AtomicBool>,
+) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "mode", mode.label(), false, None::<&str>)?;
     let record_item = CheckMenuItem::with_id(
         app,
         "record-capture",
         "Record Capture",
         *mode == live::Mode::Live,
+        false,
+        None::<&str>,
+    )?;
+    let others_item = CheckMenuItem::with_id(
+        app,
+        "show-others",
+        "Show Other Players",
+        true,
         false,
         None::<&str>,
     )?;
@@ -401,6 +414,7 @@ fn build_tray(app: &tauri::App, mode: &live::Mode, record: Arc<AtomicBool>) -> t
         &[
             &status,
             &record_item,
+            &others_item,
             &toggle,
             &settings,
             &reset,
@@ -424,6 +438,14 @@ fn build_tray(app: &tauri::App, mode: &live::Mode, record: Arc<AtomicBool>) -> t
                     logging::warn_on_error(
                         "record capture: set_checked",
                         record_item.set_checked(recording),
+                    );
+                }
+                "show-others" => {
+                    let shown = !show_others.fetch_xor(true, Ordering::Relaxed);
+                    log::info!("show other players: {shown}");
+                    logging::warn_on_error(
+                        "show other players: set_checked",
+                        others_item.set_checked(shown),
                     );
                 }
                 "toggle-meter" => toggle_meter(app),
@@ -636,10 +658,16 @@ pub fn run() {
         .setup(|app| {
             logging::log_startup(app);
             let record = Arc::new(AtomicBool::new(false));
+            let show_others = Arc::new(AtomicBool::new(false));
             // The capture thread may decode events before the meter state exists, so
             // they wait in the channel until the feed thread starts.
             let (events, incoming) = mpsc::channel();
-            let mode = live::start(app.path().app_log_dir()?, record.clone(), events);
+            let mode = live::start(
+                app.path().app_log_dir()?,
+                record.clone(),
+                show_others.clone(),
+                events,
+            );
             let origin = match &mode {
                 live::Mode::Live => {
                     log::info!("data source: live capture");
@@ -655,7 +683,7 @@ pub fn run() {
                 }
             };
             app.manage(AppState::new(origin));
-            build_tray(app, &mode, record)?;
+            build_tray(app, &mode, record, show_others)?;
             if matches!(mode, live::Mode::Demo(_)) {
                 start_demo(app.handle().clone());
             } else {

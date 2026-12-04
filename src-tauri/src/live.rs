@@ -79,11 +79,12 @@ impl Mode {
 pub fn start(
     recording_dir: PathBuf,
     record: Arc<AtomicBool>,
+    show_others: Arc<AtomicBool>,
     events: mpsc::Sender<FeedMessage>,
 ) -> Mode {
     let tracker = FlowTracker::new(
         Recorder::new(recording_dir, record),
-        CombatFeed::new(events),
+        CombatFeed::new(events, show_others),
     );
 
     if let Some(path) = std::env::var_os(TRACE_ENV).map(PathBuf::from) {
@@ -598,7 +599,7 @@ mod tests {
         let (sink, events) = mpsc::channel();
         let tracker = FlowTracker::new(
             Recorder::new(dir, Arc::new(AtomicBool::new(record))),
-            CombatFeed::new(sink),
+            CombatFeed::new(sink, Arc::new(AtomicBool::new(true))),
         );
         (tracker, events)
     }

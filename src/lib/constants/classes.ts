@@ -7,10 +7,10 @@ export const classesMap: ClassMap = {
   13: "Assassin",
   14: "Ranger",
   15: "Sorcerer",
-  16: "Elementalist",
+  16: "Spiritmaster",
   17: "Cleric",
   18: "Chanter",
-  19: "Fighter"
+  19: "Brawler"
 };
 
 export const classNameToClassId: Record<string, number> = {
@@ -20,10 +20,10 @@ export const classNameToClassId: Record<string, number> = {
   Assassin: 13,
   Ranger: 14,
   Sorcerer: 15,
-  Elementalist: 16,
+  Spiritmaster: 16,
   Cleric: 17,
   Chanter: 18,
-  Fighter: 19
+  Brawler: 19
 };
 
 export const classList = [
@@ -32,10 +32,10 @@ export const classList = [
   "Assassin",
   "Ranger",
   "Sorcerer",
-  "Elementalist",
+  "Spiritmaster",
   "Cleric",
   "Chanter",
-  "Fighter"
+  "Brawler"
 ];
 
 export type APTypes = "evolution" | "enlightenment" | "leap";
