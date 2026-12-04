@@ -52,15 +52,23 @@ export async function registerShortcuts() {
   if (misc.modifyingShortcuts) return;
   try {
     await unregisterAll();
-    for (const sc of Object.entries(shortcuts)) {
-      const shortcut = settings.app.shortcuts[sc[0] as keyof typeof settings.app.shortcuts];
-      if (shortcut) {
-        await register(shortcut, (event) => {
-          if (event.state === "Pressed") {
-            sc[1].action();
-          }
-        });
-      }
+  } catch (error) {
+    console.error("shortcuts: unregister failed:", error);
+    return;
+  }
+  for (const [key, { name, action }] of Object.entries(shortcuts)) {
+    const shortcut = settings.app.shortcuts[key as keyof typeof settings.app.shortcuts];
+    if (!shortcut) continue;
+    // One combo held by another program must not keep the others from registering.
+    try {
+      await register(shortcut, (event) => {
+        if (event.state === "Pressed") {
+          action();
+        }
+      });
+      console.info(`shortcuts: ${name} on ${shortcut}`);
+    } catch (error) {
+      console.error(`shortcuts: ${name} on ${shortcut} failed:`, error);
     }
-  } catch {}
+  }
 }

@@ -308,7 +308,19 @@ fn toggle_logs_window(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn toggle_meter_window(app: AppHandle) {
-    toggle_meter(&app);
+    let Ok(window) = meter_window(&app) else {
+        return;
+    };
+    let visible = window.is_visible().unwrap_or(false);
+    log::info!("toggle_meter_window: visible={visible}");
+    // Bound to a global shortcut pressed in game, so it skips the tray path's
+    // forced focus and clickthrough reset.
+    let result = if visible {
+        window.hide()
+    } else {
+        window.show()
+    };
+    logging::warn_on_error("toggle_meter_window", result);
 }
 
 #[tauri::command]
@@ -655,6 +667,7 @@ pub fn run() {
     logging::install_panic_hook();
     tauri::Builder::default()
         .plugin(logging::plugin())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             logging::log_startup(app);
             let record = Arc::new(AtomicBool::new(false));
