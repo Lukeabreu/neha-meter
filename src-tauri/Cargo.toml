@@ -11,10 +11,10 @@ tauri-build = { version = "2.5.3", features = [] }
 
 [dependencies]
 log = "0.4.35"
-neha-capture = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "928d6dc76db7cb288e27c884d70d79156975d36d" }
-neha-catalog = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "928d6dc76db7cb288e27c884d70d79156975d36d" }
-neha-core = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "928d6dc76db7cb288e27c884d70d79156975d36d" }
-neha-protocol = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "928d6dc76db7cb288e27c884d70d79156975d36d" }
+neha-capture = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "259cbebb4bd17aa396c2db075eb7c930d0cb197e" }
+neha-catalog = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "259cbebb4bd17aa396c2db075eb7c930d0cb197e" }
+neha-core = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "259cbebb4bd17aa396c2db075eb7c930d0cb197e" }
+neha-protocol = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "259cbebb4bd17aa396c2db075eb7c930d0cb197e" }
 serde.workspace = true
 serde_json = "1.0"
 tauri = { version = "2.9.5", features = ["image-png", "tray-icon"] }

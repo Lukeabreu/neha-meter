@@ -250,10 +250,19 @@ impl DemoEncounter {
         }
         self.recover_gauge(encounter, boss.id);
         for event in self.next_events(now) {
+            if event.evaded {
+                if encounter.under_way(now) {
+                    encounter.apply(event);
+                }
+                continue;
+            }
             encounter.observe(now, Some(&boss));
             self.boss_hp = self.boss_hp.saturating_sub(event.damage);
             self.take_stagger(encounter, boss.id, &event);
             encounter.apply(event);
+        }
+        for (healer, amount) in self.next_heals() {
+            encounter.heal(&healer, amount, healer.name == DEMO_LOCAL_PLAYER, now);
         }
         encounter.health(boss.id, self.boss_hp, now);
         if self.boss_hp == 0 {
@@ -324,6 +333,19 @@ impl DemoEncounter {
         events
     }
 
+    // The cleric heals all the time, the local player now and then.
+    fn next_heals(&self) -> Vec<(Player, u64)> {
+        let [local, _, _, cleric] = demo_players();
+        let mut heals = Vec::new();
+        if self.tick.is_multiple_of(4) {
+            heals.push((cleric, 900 + (self.tick % 5) * 180));
+        }
+        if self.tick.is_multiple_of(25) {
+            heals.push((local, 400));
+        }
+        heals
+    }
+
     // Two hits per use, so a use is not the same count as a hit.
     fn hit(&mut self, now: u64, index: usize, tick: u64) -> CombatEvent {
         let players = demo_players();
@@ -335,6 +357,7 @@ impl DemoEncounter {
             event.critical = true;
             event.guaranteed_critical = true;
         }
+        demo_outcome(&mut event, u64::from(self.hits[index]));
         event
     }
 
@@ -429,6 +452,37 @@ fn demo_damage(timestamp_ms: u64, source: Player, skill: Skill, tick: u64) -> Co
         guaranteed_critical: false,
         cast_id: None,
         over_time: false,
+        perfect: false,
+        double: false,
+        parried: false,
+        evaded: false,
+        extra_hits: 0,
+        extra_damage: 0,
+    }
+}
+
+// How a direct hit of the demo landed, spread so that every column has something to show.
+// By the player's own count of hits: each player hits on the same ticks of every round, so
+// by the tick it would land all its hits one way.
+fn demo_outcome(event: &mut CombatEvent, nth_hit: u64) {
+    let roll = nth_hit * 7 + event.source.id * 3;
+    if roll.is_multiple_of(29) {
+        *event = CombatEvent {
+            damage: 0,
+            critical: false,
+            position: None,
+            guaranteed_critical: false,
+            evaded: true,
+            ..event.clone()
+        };
+        return;
+    }
+    event.perfect = roll.is_multiple_of(4);
+    event.double = roll.is_multiple_of(9);
+    event.parried = roll.is_multiple_of(13);
+    if roll.is_multiple_of(6) {
+        event.extra_hits = 2;
+        event.extra_damage = event.damage / 3;
     }
 }
 
@@ -1037,6 +1091,14 @@ fn apply_message(
                 let counted = hit.event.is_some() && !paused;
                 match encounter.observe_hit(&hit, counted) {
                     Observed::Held | Observed::LeftOut => continue,
+                    // It is shown and leaves the clock that ends a quiet encounter alone.
+                    Observed::Avoided => {
+                        if let Some(event) = hit.event.filter(|_| !paused) {
+                            encounter.apply(event);
+                            seen.changed = true;
+                        }
+                        continue;
+                    }
                     // The windows restart their clocks on the idle-to-active
                     // change, so they are shown the cleared meter before the
                     // first new hit.
@@ -1062,7 +1124,16 @@ fn apply_message(
             id,
             died,
         } => seen.changed |= encounter.despawn(id, died, timestamp_ms),
-        combat::FeedMessage::HealsLeftOut(healed) => encounter.leave_out_heals(healed),
+        combat::FeedMessage::Heal {
+            timestamp_ms,
+            player,
+            amount,
+            own,
+        } => {
+            if !paused {
+                seen.changed |= encounter.heal(&player, amount, own, timestamp_ms);
+            }
+        }
         combat::FeedMessage::BossCombat {
             timestamp_ms,
             boss,
@@ -1312,6 +1383,34 @@ mod tests {
             timestamp_ms,
             id: AULDOR,
             hp,
+        }
+    }
+
+    /// A hit of the local player on a common target, landed the way `change` says.
+    fn landed(timestamp_ms: u64, change: impl FnOnce(&mut CombatEvent)) -> Hit {
+        let mut event = event(timestamp_ms, 400);
+        change(&mut event);
+        Hit {
+            timestamp_ms,
+            boss: None,
+            own: true,
+            event: Some(event),
+        }
+    }
+
+    fn avoided_hit(timestamp_ms: u64) -> combat::FeedMessage {
+        combat::FeedMessage::Hits(vec![landed(timestamp_ms, |event| {
+            event.evaded = true;
+            event.damage = 0;
+        })])
+    }
+
+    fn heal(timestamp_ms: u64, player: usize, amount: u64) -> combat::FeedMessage {
+        combat::FeedMessage::Heal {
+            timestamp_ms,
+            player: demo_players()[player].clone(),
+            amount,
+            own: player == 0,
         }
     }
 
@@ -1626,6 +1725,25 @@ mod tests {
                 extra_hit_damage: 0,
                 cast_id: None,
                 actor_heal: 0,
+                blocked: false,
+                parried: false,
+                perfect: false,
+                double: false,
+                perfect_block: false,
+                evaded: false,
+            }),
+        )
+    }
+
+    fn avoided(timestamp_ms: u64, actor_id: u32, target_id: u32) -> (u64, CombatRecord) {
+        let (_, CombatRecord::Damage(record)) = damage(timestamp_ms, actor_id, target_id, 0) else {
+            unreachable!()
+        };
+        (
+            timestamp_ms,
+            CombatRecord::Damage(DamageRecord {
+                evaded: true,
+                ..record
             }),
         )
     }
@@ -1822,6 +1940,205 @@ mod tests {
         assert!(!updates.last().unwrap().dummy_run.as_ref().unwrap().clean);
     }
 
+    #[test]
+    fn avoided_hit_opens_no_encounter_and_starts_no_dummy_run() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let mut records = training_ground();
+        records.extend([
+            avoided(1_000, NEHA, SECOND_DUMMY),
+            avoided(1_100, NEHA, 9_001),
+        ]);
+        let updates = decoded(&state, false, records);
+
+        assert!(updates.is_empty(), "nothing to show: {updates:?}");
+        let update = state.update(&state.encounter.lock().unwrap());
+        assert_eq!(update.snapshot.status, MeterStatus::Idle);
+        assert!(update.snapshot.players.is_empty());
+        assert!(update.boss.is_none() && update.dummy_run.is_none() && !update.ended);
+    }
+
+    #[test]
+    fn avoided_hit_is_shown_in_the_run_under_way_and_does_not_keep_it_going() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let mut records = training_ground();
+        records.extend([
+            damage(2_000, NEHA, SECOND_DUMMY, 150),
+            damage(5_000, NEHA, SECOND_DUMMY, 150),
+            avoided(9_000, NEHA, SECOND_DUMMY),
+            // Ten seconds after the last hit that landed.
+            health(15_000, SECOND_DUMMY, 700),
+        ]);
+        let updates = decoded(&state, false, records);
+
+        let last = updates.last().unwrap();
+        assert_eq!(run_of(last), Some((dummy::RunState::Cancelled, true)));
+        let run = last.dummy_run.as_ref().unwrap();
+        assert_eq!((run.elapsed_s, run.dps), (3.0, 100.0));
+        let player = &last.snapshot.players[0].stats;
+        assert_eq!(
+            (player.damage, player.hits, player.evaded_hits),
+            (300, 2, 1)
+        );
+        assert_eq!(last.snapshot.duration_ms, 3_000);
+    }
+
+    #[test]
+    fn avoided_hit_and_heal_are_shown_and_leave_the_quiet_clock_alone() {
+        let state = state(EncounterOrigin::Live, NEVER);
+        let mut encounter = state.encounter.lock().unwrap();
+        let mut updates = Vec::new();
+        let mut apply = |encounter: &mut Encounter, message, paused| {
+            apply_message(&state, encounter, message, paused, &mut updates)
+        };
+
+        let before = apply(&mut encounter, avoided_hit(500), false);
+        assert!(
+            !before.hit && !before.changed,
+            "no encounter to count it in"
+        );
+        assert!(apply(&mut encounter, hit(1_000, 100), false).hit);
+
+        let avoided = apply(&mut encounter, avoided_hit(1_500), false);
+        assert!(avoided.changed && !avoided.hit);
+        assert_eq!(avoided.applied, 0);
+        let healed = apply(&mut encounter, heal(2_000, 3, 600), false);
+        assert!(healed.changed && !healed.hit);
+
+        let paused = apply(&mut encounter, avoided_hit(2_500), true);
+        assert!(!paused.changed && !paused.hit);
+        let paused = apply(&mut encounter, heal(2_600, 3, 600), true);
+        assert!(!paused.changed && !paused.hit);
+
+        let snapshot = encounter.snapshot(0);
+        let rows: Vec<(u64, u64, u64)> = snapshot
+            .players
+            .iter()
+            .map(|row| (row.hits, row.evaded_hits, row.healing))
+            .collect();
+        assert_eq!(rows, [(1, 1, 0), (0, 0, 600)]);
+        assert_eq!(snapshot.duration_ms, 0);
+    }
+
+    #[test]
+    fn healer_without_damage_reaches_the_windows() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let records = vec![
+            identity(NEHA, "Neha", true),
+            identity(KAEL, "Kael", false),
+            // Before the first hit: no encounter to count it in.
+            damage(500, KAEL, NEHA, 900),
+            damage(1_000, NEHA, 9_001, 100),
+            damage(1_500, KAEL, NEHA, 400),
+            damage(3_000, NEHA, 9_001, 100),
+            damage(3_000, KAEL, KAEL, 200),
+        ];
+        let updates = decoded(&state, true, records);
+
+        let json = serde_json::to_value(updates.last().unwrap()).unwrap();
+        let rows = json["players"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["player"]["name"], "Neha");
+        assert_eq!(
+            (&rows[0]["damage"], &rows[0]["healing"]),
+            (&200.into(), &0.into())
+        );
+        let healer = &rows[1];
+        assert_eq!(healer["player"]["name"], "Kael");
+        assert_eq!((&healer["damage"], &healer["hits"]), (&0.into(), &0.into()));
+        assert_eq!(healer["healing"], 600);
+        assert_eq!(healer["hps"], 300.0);
+        assert_eq!(healer["skills"], serde_json::json!([]));
+        assert_eq!(json["total_damage"], 200);
+        assert_eq!(json["duration_ms"], 2_000);
+    }
+
+    #[test]
+    fn update_carries_how_the_hits_landed_under_the_names_the_windows_read() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                combat::FeedMessage::Hits(vec![
+                    landed(1_000, |event| {
+                        event.perfect = true;
+                        event.double = true;
+                    }),
+                    landed(1_500, |event| {
+                        event.parried = true;
+                        event.extra_hits = 2;
+                        event.extra_damage = 100;
+                    }),
+                    landed(2_000, |event| {
+                        event.over_time = true;
+                        event.damage = 300;
+                    }),
+                ]),
+                avoided_hit(2_500),
+                heal(3_000, 0, 250),
+            ],
+        );
+
+        let json = serde_json::to_value(updates.last().unwrap()).unwrap();
+        let counters = serde_json::json!({
+            "hits": 3,
+            "perfect_hits": 1,
+            "double_hits": 1,
+            "parried_hits": 1,
+            "evaded_hits": 1,
+            "multi_hits": 1,
+            "extra_hits": 2,
+            "extra_damage": 100,
+            "dot_hits": 1,
+            "dot_damage": 300,
+        });
+        let player = &json["players"][0];
+        for row in [player, &player["skills"][0]] {
+            for (name, value) in counters.as_object().unwrap() {
+                assert_eq!(&row[name], value, "{name} of {row}");
+            }
+            assert_eq!(row["damage"], 1_100);
+        }
+        assert_eq!(player["healing"], 250);
+        assert_eq!(player["hps"], 250.0);
+        assert_eq!(json["duration_ms"], 1_000);
+    }
+
+    #[test]
+    fn boss_of_an_update_carries_the_dungeon_and_difficulty_the_catalog_knows() {
+        let shown = |npc_code| {
+            let state = state(EncounterOrigin::Replay, NEVER);
+            let updates = burst(
+                &state,
+                vec![combat::FeedMessage::Hits(vec![Hit {
+                    timestamp_ms: 1_000,
+                    boss: Some(Boss {
+                        npc_code,
+                        ..boss(AULDOR)
+                    }),
+                    own: true,
+                    event: Some(event(1_000, 100)),
+                }])],
+            );
+            serde_json::to_value(updates.last().unwrap()).unwrap()["boss"].clone()
+        };
+
+        assert_eq!(
+            shown(DEMO_BOSS_CODE),
+            serde_json::json!({
+                "id": AULDOR,
+                "name": "Divine Auldor",
+                "hp": 1_000,
+                "max_hp": 1_000,
+                "stagger": null,
+                "dungeon": "Urugugu Canyon",
+                "difficulty": "Conquest (Hard)",
+            })
+        );
+        let unknown = shown(1);
+        assert_eq!(unknown["name"], "Divine Auldor");
+        assert!(unknown["dungeon"].is_null() && unknown["difficulty"].is_null());
+    }
+
     fn live_runs(idle: Duration) -> AppState {
         let encounter = Encounter::with_timing(EncounterOrigin::Live, timing(NEVER, NEVER))
             .with_run_timing(dummy::Timing {
@@ -1978,7 +2295,8 @@ mod tests {
             let capture = demo.step(&mut encounter, now);
             let snapshot = encounter.snapshot(now);
             let (time_to_kill, enrage) = encounter.outlook(&snapshot, now);
-            let skills = || snapshot.players.iter().flat_map(|player| &player.skills);
+            let rows = || snapshot.players.iter();
+            let skills = || rows().flat_map(|player| &player.skills);
             let players = || {
                 snapshot
                     .players
@@ -2043,6 +2361,32 @@ mod tests {
                     "combat power",
                     players().all(|state| state.combat_power.is_some()),
                 ),
+                (
+                    "perfect",
+                    rows().all(|row| row.perfect_hits > 0 && row.perfect_hits < row.hits),
+                ),
+                ("double", rows().any(|row| row.double_hits > 0)),
+                ("parried", rows().any(|row| row.parried_hits > 0)),
+                ("avoided", rows().any(|row| row.evaded_hits > 0)),
+                (
+                    "extra hits",
+                    rows().any(|row| row.multi_hits > 0 && row.extra_damage > 0),
+                ),
+                (
+                    "ticks among hits",
+                    rows().any(|row| row.dot_hits > 0 && row.dot_hits < row.hits),
+                ),
+                (
+                    "healing",
+                    rows().any(|row| row.healing > 0 && row.hps > 0.0),
+                ),
+                (
+                    "dungeon and difficulty",
+                    encounter.boss().is_some_and(|boss| {
+                        let boss = serde_json::to_value(boss).unwrap();
+                        boss["dungeon"] == DEMO_MAP.1 && boss["difficulty"].is_string()
+                    }),
+                ),
             ];
             assert!(
                 !encounter.ended() || encounter.cleared(),
@@ -2056,7 +2400,7 @@ mod tests {
             );
         }
 
-        assert_eq!(seen.len(), 15, "only seen: {seen:?}");
+        assert_eq!(seen.len(), 23, "only seen: {seen:?}");
     }
 
     #[test]
