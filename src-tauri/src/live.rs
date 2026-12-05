@@ -1497,6 +1497,7 @@ mod tests {
     #[test]
     fn tunnel_routes_feed_the_meter_as_one_session() {
         let (mut tracker, events) = tracker_with_events(scratch_dir("tunnel"), false);
+        tracker.feed.apply([(0, CombatRecord::LocalActor(100))]);
         let mut first = Stream::new("198.51.100.4:20001");
         let mut second = Stream::new("198.51.100.5:20002");
         for sequence in 0..8u16 {
@@ -1539,6 +1540,7 @@ mod tests {
     #[test]
     fn hole_on_a_quiet_game_flow_is_given_up_by_the_timer() {
         let (mut tracker, events) = tracker_with_events(scratch_dir("expire"), false);
+        tracker.feed.apply([(0, CombatRecord::LocalActor(100))]);
         let mut stream = game_stream(&mut tracker);
         let _ = hits_received(&events);
         stream.sequence = stream.sequence.wrapping_add(100);

@@ -1,6 +1,7 @@
 import { getPersonalBest, type PersonalBestCriteria } from "#lib/api.ts";
 import { resolveLocalPlayerRole } from "#lib/constants/support.ts";
 import type { EncounterState } from "#lib/encounter.svelte.ts";
+import type { Entity } from "#lib/types.ts";
 import { settings } from "#lib/stores.svelte.ts";
 import {
   PersonalBestLookupController,
@@ -25,7 +26,9 @@ export function trackPersonalBest(enc: EncounterState, enabled: () => boolean) {
     }
 
     const match = resolveGateMatch(encounter.currentBossName, encounter.currentBoss?.maxHp);
-    const role = resolveLocalPlayerRole(encounter.entities[encounter.localPlayer]);
+    // No row is keyed by the local player before they hit or while their name is unknown.
+    const local: Entity | undefined = encounter.entities[encounter.localPlayer];
+    const role = local ? resolveLocalPlayerRole(local) : null;
     if (!match || !role) {
       controller.sync(null);
       return;
