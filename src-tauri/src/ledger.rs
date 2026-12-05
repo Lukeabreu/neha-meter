@@ -1,11 +1,13 @@
 //! What a fight did to the players and what they did besides damage: the hits enemies
 //! landed on them, the share of those hits barriers took, their heals by skill, the timed
-//! effects on them and on the boss, and the hits that came before each death.
+//! effects on them and on the boss, the hits that came before each death, how casts
+//! ended and the time players spent under control.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use neha_catalog::ControlKind;
 use neha_core::Skill;
-use neha_protocol::BuffChange;
+use neha_protocol::{BuffChange, CastEndReason};
 use serde::Serialize;
 
 // How far back the hits before a death are kept, and how many of them.
@@ -13,6 +15,9 @@ const RECAP_WINDOW_MS: u64 = 10_000;
 const RECAP_MAX_HITS: usize = 20;
 // Open effects whose time ran out with no end frame are closed this often.
 const SWEEP_INTERVAL_MS: u64 = 5_000;
+// A barrier's share and its hit come in the same instant; one that found no hit by then
+// never will.
+const SHARE_WAIT_MS: u64 = 1_000;
 
 /// A hit an enemy landed on a player, or one the player avoided.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +33,8 @@ pub struct Taken {
     pub evaded: bool,
     /// The player parried or blocked it.
     pub parried: bool,
+    /// The effects of the barriers that took a share of it, when the hit lists them.
+    pub absorbed_by: Vec<u32>,
 }
 
 /// The share of an enemy's hit that a barrier on the player took.
@@ -35,9 +42,28 @@ pub struct Taken {
 pub struct Absorbed {
     pub timestamp_ms: u64,
     pub target: u64,
+    pub target_name: Option<String>,
     /// The barrier's skill.
     pub skill: Skill,
     pub amount: u64,
+    /// The barrier's effect, which the hit it took a share of lists.
+    pub effect_id: Option<u32>,
+    /// The player who cast the barrier, and the name the meter knows them by.
+    pub caster: Option<u64>,
+    pub by: Option<String>,
+}
+
+/// A cast of the local player that ended, or an enemy's that was interrupted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CastEnd {
+    pub timestamp_ms: u64,
+    pub actor: u64,
+    /// The enemy's name, or `#<actor id>` when the meter does not know it.
+    pub source: String,
+    pub skill: Skill,
+    /// The local player's: only its casts and the monsters' come with an end.
+    pub own: bool,
+    pub reason: CastEndReason,
 }
 
 /// A heal a counted player gave a player.
@@ -96,6 +122,59 @@ pub struct ShieldSkill {
     pub skill: Skill,
     pub absorbed: u64,
     pub hits: u64,
+    /// The player who cast the barrier, `None` when its slot was not seen.
+    pub caster: Option<u64>,
+    pub by: Option<String>,
+}
+
+/// The share of hits on a player that a barrier this player cast took.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShieldGiven {
+    pub skill: Skill,
+    pub player: u64,
+    pub player_name: Option<String>,
+    pub absorbed: u64,
+    pub hits: u64,
+}
+
+/// Time a player spent under one control effect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ControlTime {
+    pub id: u32,
+    pub name: Option<String>,
+    /// `stun`, `knockdown`, `knockback`, `airborne`, `pull`, `root`, `silence`, `fear`,
+    /// `sleep`, `paralyze`, `petrify`, `freeze` or `stagger`.
+    pub kind: &'static str,
+    pub by: Option<String>,
+    pub time_ms: u64,
+    pub applied: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Interrupt {
+    /// On the clock of the fight's `duration_ms`.
+    pub at_ms: u64,
+    pub actor: u64,
+    pub source: String,
+    pub skill: Skill,
+}
+
+/// The local player's casts of one skill, by how they ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CastEnds {
+    pub skill: Skill,
+    pub finished: u64,
+    pub cancelled: u64,
+    pub interrupted: u64,
+    /// Cut short by the player's next skill.
+    pub replaced: u64,
+    pub other: u64,
+}
+
+impl CastEnds {
+    fn total(&self) -> u64 {
+        self.finished + self.cancelled + self.interrupted + self.replaced + self.other
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -162,6 +241,12 @@ pub struct PlayerLedger {
     pub shields: Vec<ShieldSkill>,
     pub heal_skills: Vec<HealSkill>,
     pub effects: Vec<EffectUptime>,
+    /// What barriers this player cast took off hits on any player, itself included.
+    pub absorbed_given: u64,
+    pub shields_given: Vec<ShieldGiven>,
+    /// Time under at least one control effect, overlaps counted once.
+    pub control_ms: u64,
+    pub controls: Vec<ControlTime>,
 }
 
 /// The ledger of a fight as the windows get it.
@@ -171,6 +256,8 @@ pub struct LedgerView {
     pub enemy_skills: Vec<EnemySkill>,
     pub boss_effects: Vec<EffectUptime>,
     pub deaths: Vec<DeathView>,
+    pub interrupts: Vec<Interrupt>,
+    pub local_casts: Vec<CastEnds>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -197,6 +284,9 @@ impl Tally {
     }
 }
 
+// A skill's tally with the name of the other player in it.
+type NamedTally = (Skill, Option<String>, Tally);
+
 #[derive(Debug, Clone, Default)]
 struct Received {
     parried_hits: u64,
@@ -204,7 +294,8 @@ struct Received {
     healing: u64,
     // By source and skill id, with the skill as first seen.
     taken: HashMap<(String, u32), (Skill, Tally)>,
-    shields: HashMap<u32, (Skill, Tally)>,
+    // By skill id and caster, with the caster's name.
+    shields: HashMap<(u32, Option<u64>), NamedTally>,
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +324,35 @@ struct RecapEntry {
     damage: u64,
     absorbed: u64,
     over_time: bool,
+    // Whether the hit listed its barriers, and those whose share has not come yet.
+    listed: bool,
+    awaiting: Vec<u32>,
+}
+
+impl RecapEntry {
+    fn takes(&mut self, share: &Share) -> bool {
+        match share.effect_id.filter(|_| self.listed) {
+            Some(effect) => take(&mut self.awaiting, effect),
+            None => share.timestamp_ms == self.timestamp_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Share {
+    timestamp_ms: u64,
+    effect_id: Option<u32>,
+    amount: u64,
+}
+
+fn take(ids: &mut Vec<u32>, id: u32) -> bool {
+    match ids.iter().position(|listed| *listed == id) {
+        Some(index) => {
+            ids.swap_remove(index);
+            true
+        }
+        None => false,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -241,7 +361,11 @@ pub struct Ledger {
     // By enemy and skill id, with the players it reached.
     enemy: HashMap<(String, u32), (Skill, Tally, HashSet<u64>)>,
     heals: HashMap<(u64, u32), (Skill, Tally)>,
+    // By caster, then by barrier skill and the player it covered.
+    shields_given: HashMap<u64, HashMap<(u32, u64), NamedTally>>,
     deaths: Vec<(u64, u64, Vec<RecapEntry>)>,
+    interrupts: Vec<(u64, u64, String, Skill)>,
+    local_casts: HashMap<u32, CastEnds>,
     // Effects that ended, kept only while a fight may still count them.
     spans: Vec<Span>,
     // These outlive a fight: an effect put on before the pull counts from the pull, and
@@ -250,7 +374,7 @@ pub struct Ledger {
     swept_ms: u64,
     recap: HashMap<u64, VecDeque<RecapEntry>>,
     // A barrier's share comes in its own frame, in the same instant as the hit.
-    pending_absorbed: HashMap<u64, (u64, u64)>,
+    pending_absorbed: HashMap<u64, Vec<Share>>,
 }
 
 impl Ledger {
@@ -259,7 +383,10 @@ impl Ledger {
         self.received.clear();
         self.enemy.clear();
         self.heals.clear();
+        self.shields_given.clear();
         self.deaths.clear();
+        self.interrupts.clear();
+        self.local_casts.clear();
         self.spans.clear();
     }
 
@@ -288,19 +415,30 @@ impl Ledger {
     }
 
     fn remember(&mut self, taken: &Taken) {
-        let absorbed = match self.pending_absorbed.remove(&taken.target) {
-            Some((at, amount)) if at == taken.timestamp_ms => amount,
-            _ => 0,
-        };
-        let hits = self.recap.entry(taken.target).or_default();
-        hits.push_back(RecapEntry {
+        let mut entry = RecapEntry {
             timestamp_ms: taken.timestamp_ms,
             source: taken.source.clone(),
             skill: taken.skill.clone(),
             damage: taken.damage,
-            absorbed,
+            absorbed: 0,
             over_time: taken.over_time,
-        });
+            listed: !taken.absorbed_by.is_empty(),
+            awaiting: taken.absorbed_by.clone(),
+        };
+        if let Some(pending) = self.pending_absorbed.get_mut(&taken.target) {
+            pending.retain(|share| {
+                if taken.timestamp_ms.saturating_sub(share.timestamp_ms) > SHARE_WAIT_MS {
+                    return false;
+                }
+                let taken = entry.takes(share);
+                if taken {
+                    entry.absorbed = entry.absorbed.saturating_add(share.amount);
+                }
+                !taken
+            });
+        }
+        let hits = self.recap.entry(taken.target).or_default();
+        hits.push_back(entry);
         while hits.len() > RECAP_MAX_HITS
             || hits.front().is_some_and(|hit| {
                 taken.timestamp_ms.saturating_sub(hit.timestamp_ms) > RECAP_WINDOW_MS
@@ -310,24 +448,33 @@ impl Ledger {
         }
     }
 
+    /// Notes the share of a hit a barrier took. It joins the hit that lists the barrier,
+    /// or, when the hit lists none, the hit of the same instant.
     pub fn absorbed(&mut self, absorbed: &Absorbed, counted: bool) {
-        let last = self
-            .recap
-            .get_mut(&absorbed.target)
-            .and_then(VecDeque::back_mut)
-            .filter(|hit| hit.timestamp_ms == absorbed.timestamp_ms);
-        match last {
-            Some(hit) => hit.absorbed = hit.absorbed.saturating_add(absorbed.amount),
-            None => {
-                let pending = self
-                    .pending_absorbed
-                    .entry(absorbed.target)
-                    .or_insert((absorbed.timestamp_ms, 0));
-                if pending.0 != absorbed.timestamp_ms {
-                    *pending = (absorbed.timestamp_ms, 0);
+        let share = Share {
+            timestamp_ms: absorbed.timestamp_ms,
+            effect_id: absorbed.effect_id,
+            amount: absorbed.amount,
+        };
+        let mut joined = false;
+        if let Some(hits) = self.recap.get_mut(&absorbed.target) {
+            for hit in hits.iter_mut().rev() {
+                if absorbed.timestamp_ms.saturating_sub(hit.timestamp_ms) > SHARE_WAIT_MS {
+                    break;
                 }
-                pending.1 = pending.1.saturating_add(absorbed.amount);
+                if hit.takes(&share) {
+                    hit.absorbed = hit.absorbed.saturating_add(absorbed.amount);
+                    joined = true;
+                    break;
+                }
             }
+        }
+        if !joined {
+            let pending = self.pending_absorbed.entry(absorbed.target).or_default();
+            pending.retain(|kept| {
+                absorbed.timestamp_ms.saturating_sub(kept.timestamp_ms) <= SHARE_WAIT_MS
+            });
+            pending.push(share);
         }
         if !counted {
             return;
@@ -336,10 +483,65 @@ impl Ledger {
         received.absorbed = received.absorbed.saturating_add(absorbed.amount);
         received
             .shields
-            .entry(absorbed.skill.id)
-            .or_insert_with(|| (absorbed.skill.clone(), Tally::default()))
-            .1
+            .entry((absorbed.skill.id, absorbed.caster))
+            .or_insert_with(|| {
+                (
+                    absorbed.skill.clone(),
+                    absorbed.by.clone(),
+                    Tally::default(),
+                )
+            })
+            .2
             .add(absorbed.amount, false, false, false);
+        if let Some(caster) = absorbed.caster {
+            self.shields_given
+                .entry(caster)
+                .or_default()
+                .entry((absorbed.skill.id, absorbed.target))
+                .or_insert_with(|| {
+                    (
+                        absorbed.skill.clone(),
+                        absorbed.target_name.clone(),
+                        Tally::default(),
+                    )
+                })
+                .2
+                .add(absorbed.amount, false, false, false);
+        }
+    }
+
+    /// Counts how a cast ended, in the fight under way.
+    pub fn cast_end(&mut self, cast: &CastEnd) {
+        if !cast.own {
+            if cast.reason == CastEndReason::Interrupted {
+                self.interrupts.push((
+                    cast.timestamp_ms,
+                    cast.actor,
+                    cast.source.clone(),
+                    cast.skill.clone(),
+                ));
+            }
+            return;
+        }
+        let ends = self
+            .local_casts
+            .entry(cast.skill.id)
+            .or_insert_with(|| CastEnds {
+                skill: cast.skill.clone(),
+                finished: 0,
+                cancelled: 0,
+                interrupted: 0,
+                replaced: 0,
+                other: 0,
+            });
+        let count = match cast.reason {
+            CastEndReason::Finished => &mut ends.finished,
+            CastEndReason::Cancelled => &mut ends.cancelled,
+            CastEndReason::Interrupted => &mut ends.interrupted,
+            CastEndReason::Replaced => &mut ends.replaced,
+            CastEndReason::Other(_) => &mut ends.other,
+        };
+        *count += 1;
     }
 
     /// Counts a heal the fight under way counted.
@@ -491,16 +693,35 @@ impl Ledger {
             player.evaded_hits_taken = player.taken_skills.iter().map(|row| row.evaded_hits).sum();
             player.shields = received
                 .shields
-                .values()
-                .map(|(skill, tally)| ShieldSkill {
+                .iter()
+                .map(|((_, caster), (skill, by, tally))| ShieldSkill {
                     skill: skill.clone(),
+                    absorbed: tally.damage,
+                    hits: tally.hits,
+                    caster: *caster,
+                    by: by.clone(),
+                })
+                .collect();
+            player
+                .shields
+                .sort_by_key(|row| (std::cmp::Reverse(row.absorbed), row.skill.id, row.caster));
+        }
+        for (caster, given) in &self.shields_given {
+            let player = players.entry(*caster).or_default();
+            player.shields_given = given
+                .iter()
+                .map(|((_, target), (skill, name, tally))| ShieldGiven {
+                    skill: skill.clone(),
+                    player: *target,
+                    player_name: name.clone(),
                     absorbed: tally.damage,
                     hits: tally.hits,
                 })
                 .collect();
             player
-                .shields
-                .sort_by_key(|row| (std::cmp::Reverse(row.absorbed), row.skill.id));
+                .shields_given
+                .sort_by_key(|row| (std::cmp::Reverse(row.absorbed), row.skill.id, row.player));
+            player.absorbed_given = player.shields_given.iter().map(|row| row.absorbed).sum();
         }
         for ((healer, _), (skill, tally)) in &self.heals {
             players
@@ -545,14 +766,34 @@ impl Ledger {
         let mut boss_effects = Vec::new();
         if let Some(start_ms) = start_ms {
             let end_ms = start_ms.saturating_add(duration_ms);
-            for (target, effects) in self.uptimes(start_ms, end_ms) {
+            let periods = self.periods(start_ms, end_ms);
+            for (target, effects) in uptimes(&periods) {
                 if Some(target) == boss {
                     boss_effects = effects;
                 } else {
                     players.entry(target).or_default().effects = effects;
                 }
             }
+            for (target, (control_ms, controls)) in controls(&periods) {
+                if Some(target) != boss {
+                    let player = players.entry(target).or_default();
+                    player.control_ms = control_ms;
+                    player.controls = controls;
+                }
+            }
         }
+        let interrupts = self
+            .interrupts
+            .iter()
+            .map(|(at, actor, source, skill)| Interrupt {
+                at_ms: at.saturating_sub(start_ms.unwrap_or(*at)),
+                actor: *actor,
+                source: source.clone(),
+                skill: skill.clone(),
+            })
+            .collect();
+        let mut local_casts: Vec<CastEnds> = self.local_casts.values().cloned().collect();
+        local_casts.sort_by_key(|row| (std::cmp::Reverse(row.total()), row.skill.id));
         let deaths = self
             .deaths
             .iter()
@@ -582,12 +823,14 @@ impl Ledger {
             enemy_skills,
             boss_effects,
             deaths,
+            interrupts,
+            local_casts,
         }
     }
 
-    fn uptimes(&self, start_ms: u64, end_ms: u64) -> HashMap<u64, Vec<EffectUptime>> {
-        type Key<'a> = (u64, u32, Option<&'a str>);
-        let mut periods: HashMap<Key<'_>, Vec<(u64, u64)>> = HashMap::new();
+    /// The time each effect was on inside the fight, by target, effect and caster.
+    fn periods(&self, start_ms: u64, end_ms: u64) -> Periods<'_> {
+        let mut periods: Periods<'_> = HashMap::new();
         let open = self.slots.iter().map(|((target, _), slot)| {
             let to_ms = slot.until_ms.map_or(end_ms, |until| until.min(end_ms));
             (*target, slot.id, slot.by.as_deref(), slot.from_ms, to_ms)
@@ -610,34 +853,94 @@ impl Ledger {
                     .push((from_ms, to_ms));
             }
         }
-        let mut uptimes: HashMap<u64, Vec<EffectUptime>> = HashMap::new();
-        for ((target, id, by), mut spans) in periods {
-            let applied = u32::try_from(spans.len()).unwrap_or(u32::MAX);
-            spans.sort_unstable();
-            let mut uptime_ms = 0;
-            let mut covered_to = 0;
-            for (from_ms, to_ms) in spans {
-                let from_ms = from_ms.max(covered_to);
-                if to_ms > from_ms {
-                    uptime_ms += to_ms - from_ms;
-                    covered_to = to_ms;
-                }
-            }
-            let listed = neha_catalog::buff(id);
-            uptimes.entry(target).or_default().push(EffectUptime {
-                id,
-                name: listed.and_then(|buff| buff.name).map(str::to_owned),
-                kind: listed.and_then(|buff| buff.kind).and_then(effect_kind),
-                icon: listed.and_then(|buff| buff.icon).map(str::to_owned),
-                by: by.map(str::to_owned),
-                uptime_ms,
-                applied,
-            });
+        periods
+    }
+}
+
+type Periods<'a> = HashMap<(u64, u32, Option<&'a str>), Vec<(u64, u64)>>;
+
+/// The time covered by spans that may overlap.
+fn covered(spans: &mut [(u64, u64)]) -> u64 {
+    spans.sort_unstable();
+    let mut time_ms = 0;
+    let mut covered_to = 0;
+    for &(from_ms, to_ms) in spans.iter() {
+        let from_ms = from_ms.max(covered_to);
+        if to_ms > from_ms {
+            time_ms += to_ms - from_ms;
+            covered_to = to_ms;
         }
-        for effects in uptimes.values_mut() {
-            effects.sort_by_key(|row| (std::cmp::Reverse(row.uptime_ms), row.id, row.by.clone()));
+    }
+    time_ms
+}
+
+fn uptimes(periods: &Periods<'_>) -> HashMap<u64, Vec<EffectUptime>> {
+    let mut uptimes: HashMap<u64, Vec<EffectUptime>> = HashMap::new();
+    for ((target, id, by), spans) in periods {
+        if !shown_effect(*id) {
+            continue;
         }
-        uptimes
+        let listed = neha_catalog::buff(*id);
+        uptimes.entry(*target).or_default().push(EffectUptime {
+            id: *id,
+            name: listed.and_then(|buff| buff.name).map(str::to_owned),
+            kind: listed.and_then(|buff| buff.kind).and_then(effect_kind),
+            icon: listed.and_then(|buff| buff.icon).map(str::to_owned),
+            by: by.map(str::to_owned),
+            uptime_ms: covered(&mut spans.clone()),
+            applied: u32::try_from(spans.len()).unwrap_or(u32::MAX),
+        });
+    }
+    for effects in uptimes.values_mut() {
+        effects.sort_by_key(|row| (std::cmp::Reverse(row.uptime_ms), row.id, row.by.clone()));
+    }
+    uptimes
+}
+
+/// By target: the time under any control effect, and each one's.
+fn controls(periods: &Periods<'_>) -> HashMap<u64, (u64, Vec<ControlTime>)> {
+    type Spans = Vec<(u64, u64)>;
+    let mut rows: HashMap<u64, (Spans, Vec<ControlTime>)> = HashMap::new();
+    for ((target, id, by), spans) in periods {
+        let Some(kind) = neha_catalog::control_effect(*id) else {
+            continue;
+        };
+        let (all, controls) = rows.entry(*target).or_default();
+        all.extend(spans);
+        controls.push(ControlTime {
+            id: *id,
+            name: neha_catalog::buff(*id)
+                .and_then(|buff| buff.name)
+                .map(str::to_owned),
+            kind: control_kind(kind),
+            by: by.map(str::to_owned),
+            time_ms: covered(&mut spans.clone()),
+            applied: u32::try_from(spans.len()).unwrap_or(u32::MAX),
+        });
+    }
+    rows.into_iter()
+        .map(|(target, (mut all, mut controls))| {
+            controls.sort_by_key(|row| (std::cmp::Reverse(row.time_ms), row.id, row.by.clone()));
+            (target, (covered(&mut all), controls))
+        })
+        .collect()
+}
+
+fn control_kind(kind: ControlKind) -> &'static str {
+    match kind {
+        ControlKind::Stun => "stun",
+        ControlKind::Knockdown => "knockdown",
+        ControlKind::Knockback => "knockback",
+        ControlKind::Airborne => "airborne",
+        ControlKind::Pull => "pull",
+        ControlKind::Root => "root",
+        ControlKind::Silence => "silence",
+        ControlKind::Fear => "fear",
+        ControlKind::Sleep => "sleep",
+        ControlKind::Paralyze => "paralyze",
+        ControlKind::Petrify => "petrify",
+        ControlKind::Freeze => "freeze",
+        ControlKind::Stagger => "stagger",
     }
 }
 
@@ -680,6 +983,7 @@ mod tests {
             over_time: false,
             evaded: false,
             parried: false,
+            absorbed_by: Vec::new(),
         }
     }
 
@@ -762,8 +1066,12 @@ mod tests {
         let shield = Absorbed {
             timestamp_ms: 5_000,
             target: 7,
+            target_name: Some("Alexia".to_owned()),
             skill: skill(17_770_001, "Prayer of Concentration"),
             amount: 2_502,
+            effect_id: None,
+            caster: None,
+            by: None,
         };
         // The barrier's frame comes ahead of the hit it took a share of.
         ledger.absorbed(&shield, true);
@@ -786,9 +1094,176 @@ mod tests {
                 skill: skill(17_770_001, "Prayer of Concentration"),
                 absorbed: 2_602,
                 hits: 2,
+                caster: None,
+                by: None,
             }]
         );
         assert_eq!(view.deaths[0].recap[0].absorbed, 2_602);
+    }
+
+    fn barrier(effect_id: u32, caster: u64, by: &str, amount: u64) -> Absorbed {
+        Absorbed {
+            timestamp_ms: 5_000,
+            target: 7,
+            target_name: Some("Nehalem".to_owned()),
+            skill: skill(17_420_000, "Yustiel's Power"),
+            amount,
+            effect_id: Some(effect_id),
+            caster: Some(caster),
+            by: Some(by.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_barrier_share_joins_the_hit_that_lists_it_and_counts_for_its_caster() {
+        let mut ledger = Ledger::default();
+        let listing = |damage, absorbed_by: Vec<u32>| Taken {
+            absorbed_by,
+            ..taken(5_000, 7, damage)
+        };
+        // Two hits in one instant: matching by time alone would put both shares on the
+        // last one.
+        ledger.absorbed(&barrier(1_742_001_011, 3, "Alexia", 2_000), true);
+        ledger.taken(&listing(4_449, vec![1_742_001_011]), true);
+        ledger.taken(&listing(12_814, vec![1_275_000_111]), true);
+        ledger.absorbed(&barrier(1_275_000_111, 4, "Asrathaela", 500), true);
+        ledger.death(7, 5_100);
+
+        let view = ledger.view(Some(1_000), 10_000, None);
+        let recap: Vec<(u64, u64)> = view.deaths[0]
+            .recap
+            .iter()
+            .map(|hit| (hit.damage, hit.absorbed))
+            .collect();
+        assert_eq!(recap, [(4_449, 2_000), (12_814, 500)]);
+        let player = &view.players[&7];
+        assert_eq!(player.absorbed_damage, 2_500);
+        assert_eq!(
+            player
+                .shields
+                .iter()
+                .map(|row| (row.absorbed, row.caster, row.by.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (2_000, Some(3), Some("Alexia")),
+                (500, Some(4), Some("Asrathaela"))
+            ]
+        );
+        let alexia = &view.players[&3];
+        assert_eq!(alexia.absorbed_given, 2_000);
+        assert_eq!(
+            alexia.shields_given,
+            [ShieldGiven {
+                skill: skill(17_420_000, "Yustiel's Power"),
+                player: 7,
+                player_name: Some("Nehalem".to_owned()),
+                absorbed: 2_000,
+                hits: 1,
+            }]
+        );
+        assert_eq!(view.players[&4].absorbed_given, 500);
+    }
+
+    fn cast(timestamp_ms: u64, own: bool, skill_id: u32, reason: CastEndReason) -> CastEnd {
+        CastEnd {
+            timestamp_ms,
+            actor: if own { 12_252 } else { 26_799 },
+            source: if own { "Nehalem" } else { "Divine Auldor" }.to_owned(),
+            skill: skill(skill_id, "a skill"),
+            own,
+            reason,
+        }
+    }
+
+    #[test]
+    fn casts_count_by_how_they_ended_and_enemy_interrupts_are_listed() {
+        let mut ledger = Ledger::default();
+        for reason in [
+            CastEndReason::Finished,
+            CastEndReason::Finished,
+            CastEndReason::Replaced,
+            CastEndReason::Interrupted,
+            CastEndReason::Other(15),
+        ] {
+            ledger.cast_end(&cast(2_000, true, 13_010_000, reason));
+        }
+        ledger.cast_end(&cast(2_000, true, 13_020_000, CastEndReason::Cancelled));
+        ledger.cast_end(&cast(3_500, false, 1_601_005, CastEndReason::Interrupted));
+        ledger.cast_end(&cast(3_600, false, 1_601_000, CastEndReason::Finished));
+
+        let view = ledger.view(Some(1_000), 10_000, None);
+        assert_eq!(
+            view.interrupts,
+            [Interrupt {
+                at_ms: 2_500,
+                actor: 26_799,
+                source: "Divine Auldor".to_owned(),
+                skill: skill(1_601_005, "a skill"),
+            }]
+        );
+        assert_eq!(
+            view.local_casts,
+            [
+                CastEnds {
+                    skill: skill(13_010_000, "a skill"),
+                    finished: 2,
+                    cancelled: 0,
+                    interrupted: 1,
+                    replaced: 1,
+                    other: 1,
+                },
+                CastEnds {
+                    skill: skill(13_020_000, "a skill"),
+                    finished: 0,
+                    cancelled: 1,
+                    interrupted: 0,
+                    replaced: 0,
+                    other: 0,
+                },
+            ]
+        );
+        ledger.clear();
+        let view = ledger.view(Some(1_000), 10_000, None);
+        assert!(view.interrupts.is_empty() && view.local_casts.is_empty());
+    }
+
+    #[test]
+    fn time_under_control_merges_overlapping_effects() {
+        const STUN: u32 = 100_000_311;
+        const AIRBORNE: u32 = 16_009_201;
+        assert_eq!(neha_catalog::control_effect(STUN), Some(ControlKind::Stun));
+        assert_eq!(
+            neha_catalog::control_effect(AIRBORNE),
+            Some(ControlKind::Airborne)
+        );
+        let mut ledger = Ledger::default();
+        let control = |timestamp_ms, slot, id, duration_ms| EffectChange {
+            id,
+            by: Some("Divine Auldor (Specimen)".to_owned()),
+            ..effect(timestamp_ms, slot, duration_ms, BuffChange::Applied)
+        };
+        ledger.effect(&control(2_000, 1, AIRBORNE, 1_500), KEEP);
+        ledger.effect(&control(3_000, 2, STUN, 2_000), KEEP);
+        ledger.effect(&control(8_000, 3, AIRBORNE, 1_000), KEEP);
+        // A buff that takes no control away counts for none of it.
+        ledger.effect(&effect(2_000, 4, 5_000, BuffChange::Applied), KEEP);
+
+        let view = ledger.view(Some(1_000), 20_000, None);
+        let player = &view.players[&7];
+        // 2 000 to 5 000, then 8 000 to 9 000.
+        assert_eq!(player.control_ms, 4_000);
+        assert_eq!(
+            player
+                .controls
+                .iter()
+                .map(|row| (row.id, row.kind, row.time_ms, row.applied))
+                .collect::<Vec<_>>(),
+            [(AIRBORNE, "airborne", 2_500, 2), (STUN, "stun", 2_000, 1)]
+        );
+        assert_eq!(
+            player.controls[0].by.as_deref(),
+            Some("Divine Auldor (Specimen)")
+        );
     }
 
     #[test]
