@@ -2,9 +2,11 @@ mod combat;
 mod dummy;
 mod encounter;
 mod fights;
+mod ledger;
 mod live;
 mod logging;
 mod logs;
+mod rdps;
 
 use std::{
     sync::{
@@ -209,11 +211,29 @@ struct EncounterView {
     total_dps: f64,
     boss_pace: Option<BossPace>,
     players: Vec<PlayerView>,
+    /// What enemies hit the players with, by enemy and skill.
+    enemy_skills: Vec<ledger::EnemySkill>,
+    /// Timed effects on the boss: the players' debuffs and its own.
+    boss_effects: Vec<ledger::EffectUptime>,
+    deaths: Vec<ledger::DeathView>,
+    /// Enemy casts that ended interrupted; the game never says by whom.
+    interrupts: Vec<ledger::Interrupt>,
+    /// The local player's casts by how they ended; other players' ends are never sent.
+    local_casts: Vec<ledger::CastEnds>,
 }
 
 impl EncounterView {
     fn new(snapshot: EncounterSnapshot, encounter: &Encounter) -> Self {
         let started_at_ms = snapshot.started_at_ms;
+        let ledger::LedgerView {
+            players: mut ledgers,
+            enemy_skills,
+            boss_effects,
+            deaths,
+            interrupts,
+            local_casts,
+        } = encounter.ledger(&snapshot);
+        let mut rdps = encounter.rdps();
         Self {
             origin: snapshot.origin,
             status: snapshot.status,
@@ -228,6 +248,8 @@ impl EncounterView {
                 .into_iter()
                 .map(|stats| {
                     let state = encounter.player_state(stats.player.id, started_at_ms);
+                    let ledger = ledgers.remove(&stats.player.id).unwrap_or_default();
+                    let rdps = rdps.remove(&stats.player.id).unwrap_or_default();
                     PlayerView {
                         stats,
                         deaths: state.deaths,
@@ -235,9 +257,16 @@ impl EncounterView {
                         dead_since_ms: state.dead_since_ms,
                         stagger: state.stagger,
                         combat_power: state.combat_power,
+                        ledger,
+                        rdps,
                     }
                 })
                 .collect(),
+            enemy_skills,
+            boss_effects,
+            deaths,
+            interrupts,
+            local_casts,
         }
     }
 }
@@ -253,6 +282,10 @@ struct PlayerView {
     /// What this player's hits took off the boss's stagger gauge.
     stagger: u64,
     combat_power: Option<u64>,
+    #[serde(flatten)]
+    ledger: ledger::PlayerLedger,
+    #[serde(flatten)]
+    rdps: rdps::PlayerRdps,
 }
 
 /// What the frontend receives: the encounter, the name its "you" row is matched by,
@@ -345,7 +378,18 @@ impl DemoEncounter {
             encounter.apply(event);
         }
         for (healer, amount) in self.next_heals() {
-            encounter.heal(&healer, amount, healer.name == DEMO_LOCAL_PLAYER, now);
+            let mend = ledger::Mend {
+                healer: healer.id,
+                target: healer.id,
+                skill: Skill {
+                    id: 0,
+                    name: "Heal".to_owned(),
+                },
+                amount,
+                critical: false,
+                over_time: false,
+            };
+            encounter.heal(&healer, &mend, healer.name == DEMO_LOCAL_PLAYER, now);
         }
         encounter.health(boss.id, self.boss_hp, now);
         if self.boss_hp == 0 {
@@ -1192,7 +1236,7 @@ fn apply_message(
                 if let Some(event) = hit.event
                     && !paused
                 {
-                    encounter.apply(event);
+                    encounter.apply_boosted(event, &hit.boosts);
                     seen.applied += 1;
                 }
             }
@@ -1210,13 +1254,35 @@ fn apply_message(
         combat::FeedMessage::Heal {
             timestamp_ms,
             player,
-            amount,
             own,
+            mend,
+            ..
         } => {
             if !paused {
-                seen.changed |= encounter.heal(&player, amount, own, timestamp_ms);
+                seen.changed |= encounter.heal(&player, &mend, own, timestamp_ms);
             }
         }
+        combat::FeedMessage::Taken(taken) => {
+            if !paused {
+                seen.changed |= encounter.taken(&taken);
+            }
+        }
+        combat::FeedMessage::Absorbed(absorbed) => {
+            if !paused {
+                seen.changed |= encounter.absorbed(&absorbed);
+            }
+        }
+        combat::FeedMessage::Effect(effect) => seen.changed |= encounter.effect(&effect),
+        combat::FeedMessage::CastEnd(cast) => {
+            if !paused {
+                seen.changed |= encounter.cast_end(&cast);
+            }
+        }
+        combat::FeedMessage::EffectEnd {
+            timestamp_ms,
+            target,
+            slot,
+        } => seen.changed |= encounter.effect_end(target, slot, timestamp_ms),
         combat::FeedMessage::BossCombat {
             timestamp_ms,
             boss,
@@ -1484,6 +1550,7 @@ mod tests {
 
     fn hit(timestamp_ms: u64, damage: u64) -> combat::FeedMessage {
         combat::FeedMessage::Hits(vec![Hit {
+            boosts: Vec::new(),
             timestamp_ms,
             boss: None,
             own: true,
@@ -1493,6 +1560,7 @@ mod tests {
 
     fn boss_hit(timestamp_ms: u64, damage: u64, id: u64) -> combat::FeedMessage {
         combat::FeedMessage::Hits(vec![Hit {
+            boosts: Vec::new(),
             timestamp_ms,
             boss: Some(boss(id)),
             own: true,
@@ -1513,6 +1581,7 @@ mod tests {
         let mut event = event(timestamp_ms, 400);
         change(&mut event);
         Hit {
+            boosts: Vec::new(),
             timestamp_ms,
             boss: None,
             own: true,
@@ -1533,6 +1602,14 @@ mod tests {
             player: demo_players()[player].clone(),
             amount,
             own: player == 0,
+            mend: ledger::Mend {
+                healer: demo_players()[player].id,
+                target: demo_players()[0].id,
+                skill: demo_skills()[0].clone(),
+                amount,
+                critical: false,
+                over_time: false,
+            },
         }
     }
 
@@ -1732,12 +1809,14 @@ mod tests {
             vec![
                 combat::FeedMessage::Hits(vec![
                     Hit {
+                        boosts: Vec::new(),
                         timestamp_ms: 1_000,
                         boss: Some(boss(AULDOR)),
                         own: true,
                         event: Some(boss_event(1_000)),
                     },
                     Hit {
+                        boosts: Vec::new(),
                         timestamp_ms: 11_000,
                         boss: Some(boss(AULDOR)),
                         own: true,
@@ -1779,6 +1858,7 @@ mod tests {
         let updates = burst(
             &state,
             vec![combat::FeedMessage::Hits(vec![Hit {
+                boosts: Vec::new(),
                 timestamp_ms: 1_000,
                 boss: Some(scarecrow),
                 own: true,
@@ -1853,6 +1933,9 @@ mod tests {
                 double: false,
                 perfect_block: false,
                 evaded: false,
+                effect_id: None,
+                buff_instance: None,
+                absorbed_by: Vec::new(),
             }),
         )
     }
@@ -2234,6 +2317,7 @@ mod tests {
             let updates = burst(
                 &state,
                 vec![combat::FeedMessage::Hits(vec![Hit {
+                    boosts: Vec::new(),
                     timestamp_ms: 1_000,
                     boss: Some(Boss {
                         npc_code,
@@ -2274,6 +2358,7 @@ mod tests {
 
     fn own_dummy_hit(timestamp_ms: u64, damage: u64) -> combat::FeedMessage {
         combat::FeedMessage::Hits(vec![Hit {
+            boosts: Vec::new(),
             timestamp_ms,
             boss: Some(Boss {
                 name: "Training Scarecrow".to_owned(),
@@ -2588,6 +2673,7 @@ mod tests {
             vec![
                 hit(1_000, 50),
                 combat::FeedMessage::Hits(vec![Hit {
+                    boosts: Vec::new(),
                     timestamp_ms: 2_000,
                     boss: Some(boss(AULDOR)),
                     own: true,
@@ -2967,12 +3053,64 @@ mod tests {
                     "healing",
                     "hps",
                     "deaths",
+                    "damage_taken",
+                    "hits_taken",
+                    "evaded_hits_taken",
+                    "absorbed_damage",
+                    "healing_received",
+                    "absorbed_given",
+                    "control_ms",
+                    "rdps_damage_given",
+                    "rdps_damage_received",
+                    "rdps_unvalued_damage",
                 ];
                 let stats: Vec<String> = fields
                     .iter()
                     .map(|field| format!("{field}={}", player[field]))
                     .collect();
                 println!("  {} {}", player["player"]["name"], stats.join(" "));
+            }
+            let kept: u64 = snapshot["players"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|player| {
+                    player["damage"].as_u64().unwrap()
+                        - player["rdps_damage_received"].as_u64().unwrap()
+                        + player["rdps_damage_given"].as_u64().unwrap()
+                })
+                .sum();
+            assert_eq!(Some(kept), snapshot["total_damage"].as_u64());
+            if std::env::var_os("NEHA_LEDGER").is_some() {
+                let ledger_keys = [
+                    "taken_skills",
+                    "shields",
+                    "heal_skills",
+                    "effects",
+                    "deaths",
+                    "shields_given",
+                    "controls",
+                    "rdps_given",
+                    "rdps_received",
+                    "rdps_unvalued",
+                    "rdps_skills",
+                ];
+                for player in snapshot["players"].as_array().unwrap() {
+                    let mut shown = serde_json::Map::new();
+                    for key in ledger_keys.iter().chain(&["player"]) {
+                        shown.insert((*key).to_owned(), player[*key].clone());
+                    }
+                    println!("LEDGER player {}", serde_json::Value::Object(shown));
+                }
+                for key in [
+                    "enemy_skills",
+                    "boss_effects",
+                    "deaths",
+                    "interrupts",
+                    "local_casts",
+                ] {
+                    println!("LEDGER {key} {}", snapshot[key]);
+                }
             }
         }
     }

@@ -2,7 +2,7 @@
 //! frames seen so far.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -10,14 +10,16 @@ use std::{
     },
 };
 
-use neha_core::{CombatEvent, HitPosition, Player, Skill, TargetKind};
+use neha_core::{CombatEvent, HitEffect, HitPosition, Holder, Player, Skill, TargetKind};
 use neha_protocol::{
-    BattleRecord, BuffEndRecord, BuffRecord, CombatRecord, DamageRecord, DespawnRecord,
-    HealthRecord, HitSide, IdentityRecord, PartyHealthRecord, PartyProfileRecord, PartyRecord,
-    SpawnRecord, StaggerRecord,
+    BattleRecord, BuffChange, BuffEndRecord, BuffRecord, CastEndReason, CastEndRecord,
+    CombatRecord, DamageRecord, DespawnRecord, HealthRecord, HitSide, IdentityRecord,
+    PartyHealthRecord, PartyProfileRecord, PartyRecord, SpawnRecord, StaggerRecord,
 };
 
 use crate::encounter::{Boss, Hit, StaggerGauge};
+use crate::ledger::{self, Absorbed, CastEnd, EffectChange, Mend, Taken};
+use crate::rdps::Boost;
 
 const UNKNOWN_CLASS: &str = "Unknown";
 const BUFF_END_DIED: u8 = 19;
@@ -26,6 +28,8 @@ const BUFF_END_DIED: u8 = 19;
 const PARTY_HEALTH_LAG_MS: u64 = 1_500;
 // Records held while the local player is unknown; a few seconds of a crowded area fit.
 const HELD_LIMIT: usize = 50_000;
+// Effects whose time ran out with no end frame are dropped this often.
+const WORN_SWEEP_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Actor {
@@ -55,6 +59,18 @@ pub enum FeedMessage {
         player: Player,
         amount: u64,
         own: bool,
+        mend: Mend,
+    },
+    /// A hit an enemy landed on a player, or one the player avoided.
+    Taken(Taken),
+    /// The share of an enemy's hit a barrier on a player took.
+    Absorbed(Absorbed),
+    /// A timed effect on a player or a boss.
+    Effect(EffectChange),
+    EffectEnd {
+        timestamp_ms: u64,
+        target: u64,
+        slot: u32,
     },
     /// A boss entered or left combat.
     BossCombat {
@@ -98,6 +114,8 @@ pub enum FeedMessage {
         timestamp_ms: u64,
         on: bool,
     },
+    /// A cast of the local player ended, or an enemy's was interrupted.
+    CastEnd(CastEnd),
 }
 
 impl FeedMessage {
@@ -114,7 +132,12 @@ impl FeedMessage {
             | Self::Wipe { timestamp_ms }
             | Self::Stagger { timestamp_ms, .. }
             | Self::OutsideBuff { timestamp_ms, .. }
+            | Self::EffectEnd { timestamp_ms, .. }
             | Self::Heal { timestamp_ms, .. } => Some(*timestamp_ms),
+            Self::Taken(taken) => Some(taken.timestamp_ms),
+            Self::Absorbed(absorbed) => Some(absorbed.timestamp_ms),
+            Self::Effect(effect) => Some(effect.timestamp_ms),
+            Self::CastEnd(cast) => Some(cast.timestamp_ms),
             Self::LocalPlayer(_) | Self::Hits(_) | Self::CombatPower { .. } => None,
         }
     }
@@ -125,6 +148,24 @@ struct Vital {
     dead: bool,
     // When the actor's own health or effects last changed what it is.
     direct_ms: Option<u64>,
+}
+
+// An effect slot on an actor, whoever it is: what a hit carries and whose barrier a
+// tick names come from here.
+#[derive(Debug, Clone, Copy)]
+struct Worn {
+    buff_id: u32,
+    // The summoner for a summon's effect.
+    caster: u32,
+    from_ms: u64,
+    // `None` for an effect without a time limit.
+    until_ms: Option<u64>,
+}
+
+impl Worn {
+    fn on_at(&self, timestamp_ms: u64) -> bool {
+        self.from_ms <= timestamp_ms && self.until_ms.is_none_or(|until| until >= timestamp_ms)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -150,6 +191,7 @@ pub struct CombatFeed {
     summons: HashMap<u32, String>,
     // What the zone put there on its own, monsters and bosses: never a row either.
     npcs: HashSet<u32>,
+    npc_names: HashMap<u32, String>,
     // The local player's name when no identity frame gave it: the owner of a summon that
     // appeared in the instant the local actor used a skill.
     local_name: Option<String>,
@@ -176,6 +218,10 @@ pub struct CombatFeed {
     // an end frame lost by the capture must not leave one on for good.
     outside_buffs: HashMap<u32, u64>,
     outside_buffed: bool,
+    // By actor and slot; an ended slot stays to the end of its instant, since the tick of
+    // a barrier that broke may come after the end frame.
+    worn: HashMap<u32, BTreeMap<u32, Worn>>,
+    worn_swept_ms: u64,
     show_others: Arc<AtomicBool>,
     sink: Option<mpsc::Sender<FeedMessage>>,
 }
@@ -190,6 +236,7 @@ impl CombatFeed {
             bosses: HashMap::new(),
             summons: HashMap::new(),
             npcs: HashSet::new(),
+            npc_names: HashMap::new(),
             local_name: None,
             last_local_use_ms: None,
             held: VecDeque::new(),
@@ -205,6 +252,8 @@ impl CombatFeed {
             powered: HashSet::new(),
             outside_buffs: HashMap::new(),
             outside_buffed: false,
+            worn: HashMap::new(),
+            worn_swept_ms: 0,
             show_others,
             sink: Some(sink),
         }
@@ -291,6 +340,8 @@ impl CombatFeed {
                     hits.extend(hit);
                     if let Some(heal) = heal {
                         self.emit(&mut hits, heal);
+                    } else if on_player && let Some(taken) = self.taken(timestamp_ms, &damage) {
+                        self.emit(&mut hits, taken);
                     }
                 }
                 CombatRecord::Spawn(spawn) => self.spawn(timestamp_ms, &spawn),
@@ -344,6 +395,12 @@ impl CombatFeed {
                     }
                 }
                 CombatRecord::Buff(buff) => self.buff(timestamp_ms, buff, &mut hits),
+                CombatRecord::CastEnd(end) => {
+                    if let Some(cast) = self.cast_end(timestamp_ms, &end) {
+                        self.emit(&mut hits, FeedMessage::CastEnd(cast));
+                    }
+                }
+                CombatRecord::EffectTrigger(_) => {}
             }
         }
         self.flush(&mut hits);
@@ -387,6 +444,21 @@ impl CombatFeed {
     }
 
     fn buff(&mut self, timestamp_ms: u64, buff: BuffRecord, hits: &mut Vec<Hit>) {
+        self.wear(timestamp_ms, &buff);
+        let tracked = ledger::shown_effect(buff.buff_id)
+            || neha_catalog::control_effect(buff.buff_id).is_some();
+        if self.tracks_effects_on(buff.target_id) && tracked {
+            let effect = EffectChange {
+                timestamp_ms,
+                target: u64::from(buff.target_id),
+                slot: buff.instance,
+                id: buff.buff_id,
+                by: self.label(buff.caster_id),
+                duration_ms: buff.duration_ms,
+                change: buff.change,
+            };
+            self.emit(hits, FeedMessage::Effect(effect));
+        }
         if self.local != Some(buff.target_id) {
             return;
         }
@@ -428,7 +500,119 @@ impl CombatFeed {
         }
     }
 
+    fn wear(&mut self, timestamp_ms: u64, buff: &BuffRecord) {
+        if timestamp_ms.saturating_sub(self.worn_swept_ms) >= WORN_SWEEP_MS {
+            self.worn_swept_ms = timestamp_ms;
+            for slots in self.worn.values_mut() {
+                slots.retain(|_, worn| worn.until_ms.is_none_or(|until| until >= timestamp_ms));
+            }
+            self.worn.retain(|_, slots| !slots.is_empty());
+        }
+        let caster = match self.summons.get(&buff.caster_id) {
+            Some(owner) => self.actor_named(owner).unwrap_or(buff.caster_id),
+            None => buff.caster_id,
+        };
+        let slots = self.worn.entry(buff.target_id).or_default();
+        let current = slots
+            .get(&buff.instance)
+            .filter(|worn| worn.buff_id == buff.buff_id && worn.on_at(timestamp_ms))
+            .copied();
+        let from_ms = match (buff.change, current) {
+            (BuffChange::Applied, _) | (_, None) => timestamp_ms,
+            (_, Some(worn)) => worn.from_ms,
+        };
+        let until_ms = match buff.change {
+            _ if buff.duration_ms == u64::MAX => None,
+            BuffChange::Extended => Some(from_ms.saturating_add(buff.duration_ms)),
+            BuffChange::Applied | BuffChange::Renewed => {
+                Some(timestamp_ms.saturating_add(buff.duration_ms))
+            }
+        };
+        slots.insert(
+            buff.instance,
+            Worn {
+                buff_id: buff.buff_id,
+                caster,
+                from_ms,
+                until_ms,
+            },
+        );
+    }
+
+    /// The effects on the hitter and on the target when a hit landed. `hitter` is who the
+    /// hit counts for: the summoner of a summon.
+    fn boosts(&self, timestamp_ms: u64, damage: &DamageRecord, hitter: u32) -> Vec<Boost> {
+        let mut boosts = Vec::new();
+        for (actor, holder) in [
+            (damage.actor_id, Holder::Hitter),
+            (damage.target_id, Holder::Target),
+        ] {
+            let Some(slots) = self.worn.get(&actor) else {
+                continue;
+            };
+            for worn in slots.values().filter(|worn| worn.on_at(timestamp_ms)) {
+                let creditable = worn.caster != hitter
+                    && self.is_player(worn.caster)
+                    && self.counts(worn.caster, self.actors.get(&worn.caster));
+                boosts.push(Boost {
+                    effect: HitEffect {
+                        buff_id: worn.buff_id,
+                        caster_id: worn.caster,
+                        holder,
+                    },
+                    caster: creditable.then(|| self.player(worn.caster)),
+                });
+            }
+        }
+        boosts
+    }
+
+    /// The local player's casts however they ended, and the enemies' that were
+    /// interrupted. The frame never says who interrupted.
+    fn cast_end(&self, timestamp_ms: u64, end: &CastEndRecord) -> Option<CastEnd> {
+        let own = self.local == Some(end.actor_id);
+        let enemy = !own
+            && !self.summons.contains_key(&end.actor_id)
+            && !self.is_player(end.actor_id)
+            && !self.party_actors.contains(&end.actor_id);
+        let skill = if own {
+            named_skill(end.skill_id, end.raw_skill_id)
+        } else if enemy && end.reason == CastEndReason::Interrupted {
+            raw_skill(end.raw_skill_id)
+        } else {
+            return None;
+        };
+        Some(CastEnd {
+            timestamp_ms,
+            actor: u64::from(end.actor_id),
+            source: self
+                .label(end.actor_id)
+                .unwrap_or_else(|| format!("#{}", end.actor_id)),
+            skill,
+            own,
+            reason: end.reason,
+        })
+    }
+
     fn buff_end(&mut self, timestamp_ms: u64, end: BuffEndRecord, hits: &mut Vec<Hit>) {
+        if let Some(worn) = self
+            .worn
+            .get_mut(&end.target_id)
+            .and_then(|slots| slots.get_mut(&end.instance))
+        {
+            worn.until_ms = Some(
+                worn.until_ms
+                    .map_or(timestamp_ms, |until| until.min(timestamp_ms)),
+            );
+        }
+        if self.tracks_effects_on(end.target_id) {
+            let message = FeedMessage::EffectEnd {
+                timestamp_ms,
+                target: u64::from(end.target_id),
+                slot: end.instance,
+            };
+            self.emit(hits, message);
+        }
         if self.local == Some(end.target_id) && self.outside_buffs.remove(&end.instance).is_some() {
             self.tell_outside_buffs(timestamp_ms, hits);
         }
@@ -783,6 +967,10 @@ impl CombatFeed {
             None => {
                 self.summons.remove(&spawn.actor_id);
                 self.npcs.insert(spawn.actor_id);
+                match neha_catalog::npc(spawn.npc_code) {
+                    Some(npc) => self.npc_names.insert(spawn.actor_id, npc.name.to_owned()),
+                    None => self.npc_names.remove(&spawn.actor_id),
+                };
             }
         }
         let unowned = spawn.owner.is_none();
@@ -831,6 +1019,8 @@ impl CombatFeed {
         self.skill_classes.remove(&id);
         self.summons.remove(&id);
         self.npcs.remove(&id);
+        self.npc_names.remove(&id);
+        self.worn.remove(&id);
         if let Some(actor) = self.actors.remove(&id) {
             log::info!(
                 "combat: despawn actor={id} name={} died={}",
@@ -865,7 +1055,80 @@ impl CombatFeed {
             player: self.player(healer),
             amount: u64::from(damage.damage),
             own: self.local == Some(healer),
+            mend: Mend {
+                healer: u64::from(healer),
+                target: u64::from(damage.target_id),
+                skill: skill(damage),
+                amount: u64::from(damage.damage),
+                critical: damage.critical,
+                over_time: damage.over_time,
+            },
         })
+    }
+
+    /// What an enemy did to a counted player: a hit, or the share of one a barrier took,
+    /// which comes as a tick of the barrier's class skill.
+    fn taken(&self, timestamp_ms: u64, damage: &DamageRecord) -> Option<FeedMessage> {
+        let enemy = !self.summons.contains_key(&damage.actor_id)
+            && !self.is_player(damage.actor_id)
+            && !self.party_actors.contains(&damage.actor_id);
+        let target = self.actors.get(&damage.target_id);
+        if !enemy || !self.counts(damage.target_id, target) {
+            return None;
+        }
+        let target = u64::from(damage.target_id);
+        if damage.over_time && class_of_skill(damage.raw_skill_id).is_some() {
+            // The tick names the barrier's slot on the target, and the slot its caster.
+            let caster = damage
+                .buff_instance
+                .and_then(|slot| self.worn.get(&damage.target_id)?.get(&slot))
+                .map(|worn| worn.caster)
+                .filter(|caster| self.is_player(*caster));
+            return (damage.damage > 0).then(|| {
+                FeedMessage::Absorbed(Absorbed {
+                    timestamp_ms,
+                    target,
+                    target_name: self.label(damage.target_id),
+                    skill: skill(damage),
+                    amount: u64::from(damage.damage),
+                    effect_id: damage.effect_id,
+                    caster: caster.map(u64::from),
+                    by: caster.and_then(|caster| self.label(caster)),
+                })
+            });
+        }
+        Some(FeedMessage::Taken(Taken {
+            timestamp_ms,
+            target,
+            source: self
+                .label(damage.actor_id)
+                .unwrap_or_else(|| format!("#{}", damage.actor_id)),
+            skill: enemy_skill(damage),
+            damage: u64::from(damage.damage),
+            over_time: damage.over_time,
+            evaded: damage.evaded,
+            parried: damage.parried || damage.blocked || damage.perfect_block,
+            absorbed_by: damage.absorbed_by.clone(),
+        }))
+    }
+
+    /// The name an actor goes by on the meter: a player's, a summoner's for its summon,
+    /// a boss's or a monster's.
+    fn label(&self, actor_id: u32) -> Option<String> {
+        if let Some(owner) = self.summons.get(&actor_id) {
+            return Some(owner.clone());
+        }
+        self.actors
+            .get(&actor_id)
+            .map(|actor| actor.name.clone())
+            .or_else(|| self.bosses.get(&actor_id).map(|boss| boss.name.clone()))
+            .or_else(|| self.npc_names.get(&actor_id).cloned())
+    }
+
+    fn tracks_effects_on(&self, actor_id: u32) -> bool {
+        self.is_player(actor_id)
+            || self.party_actors.contains(&actor_id)
+            || self.bosses.contains_key(&actor_id)
     }
 
     fn hit(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<Hit> {
@@ -899,6 +1162,12 @@ impl CombatFeed {
         }
         let event = source
             .and_then(|source| self.damage_event(timestamp_ms, damage, source, boss.is_some()));
+        let boosts = match (source, &event) {
+            (Some(source), Some(event)) if !event.evaded && event.damage > 0 => {
+                self.boosts(timestamp_ms, damage, source)
+            }
+            _ => Vec::new(),
+        };
         // A hit the target avoided shows no fight going on: uncounted, it tells nothing.
         let told = event.is_some() || (boss.is_some() && !damage.evaded);
         told.then_some(Hit {
@@ -906,6 +1175,7 @@ impl CombatFeed {
             boss,
             own,
             event,
+            boosts,
         })
     }
 
@@ -940,6 +1210,8 @@ impl CombatFeed {
         self.vitals.retain(|actor_id, _| Some(*actor_id) == local);
         self.summons.clear();
         self.npcs.clear();
+        self.npc_names.clear();
+        self.worn.clear();
         self.party_actors.clear();
         self.powered.retain(|actor_id| Some(*actor_id) == local);
         self.stagger_hits.clear();
@@ -1036,15 +1308,32 @@ fn local_actor(record: &CombatRecord) -> Option<u32> {
 // The raw id is what the catalog knows; the decoder's rounded id would merge skills that
 // only share a line, such as a class's basic attack and its weapon passive.
 fn skill(damage: &DamageRecord) -> Skill {
-    match neha_catalog::skill(damage.raw_skill_id) {
+    named_skill(damage.skill_id, damage.raw_skill_id)
+}
+
+fn named_skill(skill_id: u32, raw_skill_id: u32) -> Skill {
+    match neha_catalog::skill(raw_skill_id) {
         Some(skill) => Skill {
             id: skill.id,
             name: skill.name.to_owned(),
         },
         None => Skill {
-            id: damage.skill_id,
-            name: damage.skill_id.to_string(),
+            id: skill_id,
+            name: skill_id.to_string(),
         },
+    }
+}
+
+// A monster's skills share lines with other monsters', so only the raw id tells them apart.
+fn enemy_skill(damage: &DamageRecord) -> Skill {
+    raw_skill(damage.raw_skill_id)
+}
+
+fn raw_skill(raw_skill_id: u32) -> Skill {
+    Skill {
+        id: raw_skill_id,
+        name: neha_catalog::skill(raw_skill_id)
+            .map_or_else(|| raw_skill_id.to_string(), |skill| skill.name.to_owned()),
     }
 }
 
@@ -1130,6 +1419,9 @@ mod tests {
                 double: false,
                 perfect_block: false,
                 evaded: false,
+                effect_id: None,
+                buff_instance: None,
+                absorbed_by: Vec::new(),
             }),
         )
     }
@@ -1470,6 +1762,7 @@ mod tests {
 
         let mut heals = Vec::new();
         let mut counted = Vec::new();
+        let mut blows = Vec::new();
         for message in events.0.try_iter() {
             match message {
                 FeedMessage::Heal {
@@ -1477,16 +1770,22 @@ mod tests {
                     player,
                     amount,
                     own,
+                    ..
                 } => heals.push((timestamp_ms, player.name, amount, own)),
                 FeedMessage::Hits(hits) => counted.extend(
                     hits.into_iter()
                         .filter_map(|hit| hit.event)
                         .map(|event| (event.source.id, event.target_id)),
                 ),
+                FeedMessage::Taken(taken) => {
+                    blows.push((taken.timestamp_ms, taken.target, taken.source, taken.damage))
+                }
                 FeedMessage::LocalPlayer(_) => {}
                 other => panic!("unexpected message: {other:?}"),
             }
         }
+        // What a stranger outside the party does to a player is a hit taken.
+        assert_eq!(blows, [(13, 300, "#777".to_owned(), 900)]);
         assert_eq!(
             heals,
             [
@@ -1497,6 +1796,319 @@ mod tests {
             ]
         );
         assert_eq!(counted, [(300, 5_076)]);
+    }
+
+    #[test]
+    fn what_enemies_do_to_players_and_effects_on_them_are_told_by_name() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael", "Mira"]),
+            spawn(AULDOR, AULDOR_CODE, true),
+            spawn(9_002, MINION_CODE, false),
+            with_outcome(hit(20, AULDOR, 302, 4_449), |hit| {
+                hit.raw_skill_id = 1_600_990;
+                hit.skill_id = 1_600_000;
+            }),
+            // The share a barrier took comes as a tick of the barrier's class skill.
+            with_outcome(hit(20, AULDOR, 302, 2_502), |tick| {
+                tick.raw_skill_id = 17_770_001;
+                tick.over_time = true;
+            }),
+            with_outcome(hit(21, 9_002, 300, 0), |miss| miss.evaded = true),
+            // A player's hit on another is none of this.
+            hit(22, 301, 302, 0),
+            (
+                23,
+                CombatRecord::Buff(BuffRecord {
+                    target_id: AULDOR,
+                    instance: 5,
+                    buff_id: 12_000_001,
+                    caster_id: 301,
+                    skill_id: None,
+                    duration_ms: 2_000,
+                    ends_at_ms: 0,
+                    change: neha_protocol::BuffChange::Applied,
+                }),
+            ),
+            (
+                24,
+                CombatRecord::BuffEnd(BuffEndRecord {
+                    target_id: AULDOR,
+                    instance: 5,
+                    reason: 1,
+                    remover_id: None,
+                    remover_skill_id: None,
+                }),
+            ),
+        ]);
+
+        let told: Vec<String> = events
+            .0
+            .try_iter()
+            .filter_map(|message| match message {
+                FeedMessage::Taken(taken) => Some(format!(
+                    "taken {} {} {} {} {} evaded={}",
+                    taken.timestamp_ms,
+                    taken.target,
+                    taken.source,
+                    taken.skill.id,
+                    taken.damage,
+                    taken.evaded
+                )),
+                FeedMessage::Absorbed(absorbed) => Some(format!(
+                    "absorbed {} {} {} {}",
+                    absorbed.timestamp_ms, absorbed.target, absorbed.skill.id, absorbed.amount
+                )),
+                FeedMessage::Effect(effect) => Some(format!(
+                    "effect {} {} {} {} {:?} {}",
+                    effect.timestamp_ms,
+                    effect.target,
+                    effect.slot,
+                    effect.id,
+                    effect.by,
+                    effect.duration_ms
+                )),
+                FeedMessage::EffectEnd {
+                    timestamp_ms,
+                    target,
+                    slot,
+                } => Some(format!("end {timestamp_ms} {target} {slot}")),
+                _ => None,
+            })
+            .collect();
+        let minion = neha_catalog::npc(MINION_CODE).unwrap().name;
+        assert_eq!(
+            told,
+            [
+                "taken 20 302 Divine Auldor 1600990 4449 evaded=false".to_owned(),
+                "absorbed 20 302 17770000 2502".to_owned(),
+                format!("taken 21 300 {minion} 11020345 0 evaded=true"),
+                format!("effect 23 {AULDOR} 5 12000001 Some(\"Kael\") 2000"),
+                format!("end 24 {AULDOR} 5"),
+            ]
+        );
+    }
+
+    fn effect_on(
+        timestamp_ms: u64,
+        target_id: u32,
+        instance: u32,
+        buff_id: u32,
+        caster_id: u32,
+    ) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::Buff(BuffRecord {
+                target_id,
+                instance,
+                buff_id,
+                caster_id,
+                skill_id: None,
+                duration_ms: 10_000,
+                ends_at_ms: 0,
+                change: neha_protocol::BuffChange::Applied,
+            }),
+        )
+    }
+
+    fn cast_end(
+        timestamp_ms: u64,
+        actor_id: u32,
+        raw_skill_id: u32,
+        reason: CastEndReason,
+    ) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::CastEnd(CastEndRecord {
+                actor_id,
+                skill_id: raw_skill_id / 1_000 * 1_000,
+                raw_skill_id,
+                cast_id: 1,
+                reason,
+            }),
+        )
+    }
+
+    // Debilitating Mark, a debuff that raises the damage its bearer takes.
+    const MARK: u32 = 170_802_401;
+    const MANTRA: u32 = 181_900_411;
+    const YUSTIEL: u32 = 174_200_101;
+
+    #[test]
+    fn a_hit_carries_the_effects_on_its_hitter_and_target_with_who_may_be_credited() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael", "Mira"]),
+            spawn(AULDOR, AULDOR_CODE, true),
+            effect_on(10, AULDOR, 5, MARK, 301),
+            effect_on(10, 300, 6, MANTRA, 300),
+            effect_on(10, AULDOR, 7, 10_000_008, AULDOR),
+            hit(20, 300, AULDOR, 1_000),
+            (
+                30,
+                CombatRecord::BuffEnd(BuffEndRecord {
+                    target_id: AULDOR,
+                    instance: 5,
+                    reason: 1,
+                    remover_id: None,
+                    remover_skill_id: None,
+                }),
+            ),
+            hit(31, 300, AULDOR, 1_000),
+        ]);
+        type Told = (u32, u32, Holder, Option<String>);
+        let boosts: Vec<Vec<Told>> = events
+            .0
+            .try_iter()
+            .filter_map(|message| match message {
+                FeedMessage::Hits(hits) => Some(hits),
+                _ => None,
+            })
+            .flatten()
+            .map(|hit| {
+                let mut boosts: Vec<_> = hit
+                    .boosts
+                    .into_iter()
+                    .map(|boost| {
+                        (
+                            boost.effect.buff_id,
+                            boost.effect.caster_id,
+                            boost.effect.holder,
+                            boost.caster.map(|caster| caster.name),
+                        )
+                    })
+                    .collect();
+                boosts.sort_by_key(|boost| boost.0);
+                boosts
+            })
+            .collect();
+        assert_eq!(
+            boosts,
+            [
+                vec![
+                    (10_000_008, AULDOR, Holder::Target, None),
+                    (MARK, 301, Holder::Target, Some("Kael".to_owned())),
+                    (MANTRA, 300, Holder::Hitter, None),
+                ],
+                // The mark was taken off before the second hit.
+                vec![
+                    (10_000_008, AULDOR, Holder::Target, None),
+                    (MANTRA, 300, Holder::Hitter, None),
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_barrier_tick_names_its_caster_through_the_slot_and_the_hit_lists_it() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael", "Mira"]),
+            spawn(AULDOR, AULDOR_CODE, true),
+            effect_on(10, 302, 100, YUSTIEL, 301),
+            // The barrier broke: its end may come ahead of the tick of the same instant.
+            (
+                40,
+                CombatRecord::BuffEnd(BuffEndRecord {
+                    target_id: 302,
+                    instance: 100,
+                    reason: 1,
+                    remover_id: None,
+                    remover_skill_id: None,
+                }),
+            ),
+            with_outcome(hit(40, AULDOR, 302, 2_502), |tick| {
+                tick.raw_skill_id = 17_420_040;
+                tick.over_time = true;
+                tick.buff_instance = Some(100);
+                tick.effect_id = Some(1_742_001_011);
+            }),
+            with_outcome(hit(40, AULDOR, 302, 4_449), |hit| {
+                hit.raw_skill_id = 1_600_990;
+                hit.absorbed_by = vec![1_742_001_011];
+            }),
+        ]);
+        let mut absorbed = None;
+        let mut taken = None;
+        for message in events.0.try_iter() {
+            match message {
+                FeedMessage::Absorbed(share) => absorbed = Some(share),
+                FeedMessage::Taken(hit) => taken = Some(hit),
+                _ => {}
+            }
+        }
+        let absorbed = absorbed.unwrap();
+        assert_eq!(
+            (
+                absorbed.amount,
+                absorbed.effect_id,
+                absorbed.caster,
+                absorbed.by.as_deref(),
+                absorbed.target_name.as_deref()
+            ),
+            (
+                2_502,
+                Some(1_742_001_011),
+                Some(301),
+                Some("Kael"),
+                Some("Mira")
+            )
+        );
+        assert_eq!(taken.unwrap().absorbed_by, [1_742_001_011]);
+    }
+
+    #[test]
+    fn the_local_players_cast_ends_and_enemy_interrupts_are_told_and_no_one_else_s() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael", "Mira"]),
+            spawn(AULDOR, AULDOR_CODE, true),
+            cast_end(50, 300, 11_020_345, CastEndReason::Replaced),
+            cast_end(51, AULDOR, 1_601_005, CastEndReason::Interrupted),
+            cast_end(52, AULDOR, 1_601_000, CastEndReason::Finished),
+            cast_end(53, 301, 11_020_345, CastEndReason::Interrupted),
+        ]);
+        let told: Vec<(u64, u64, String, u32, bool, CastEndReason)> = events
+            .0
+            .try_iter()
+            .filter_map(|message| match message {
+                FeedMessage::CastEnd(cast) => Some((
+                    cast.timestamp_ms,
+                    cast.actor,
+                    cast.source,
+                    cast.skill.id,
+                    cast.own,
+                    cast.reason,
+                )),
+                _ => None,
+            })
+            .collect();
+        let local_skill = named_skill(11_020_000, 11_020_345).id;
+        assert_eq!(
+            told,
+            [
+                (
+                    50,
+                    300,
+                    "Neha".to_owned(),
+                    local_skill,
+                    true,
+                    CastEndReason::Replaced
+                ),
+                (
+                    51,
+                    u64::from(AULDOR),
+                    "Divine Auldor".to_owned(),
+                    1_601_005,
+                    false,
+                    CastEndReason::Interrupted
+                ),
+            ]
+        );
     }
 
     #[test]
