@@ -95,7 +95,7 @@
 <div class="h-full" bind:this={screenshotDiv}>
   <LiveEncounterInfo {enc} {screenshotDiv} />
   {#if enc.encounter?.currentBoss && settings.app.meter.bossInfo}
-    <LiveBossInfo boss={enc.encounter.currentBoss} />
+    <LiveBossInfo boss={enc.encounter.currentBoss} stagger={enc.bossStagger} mapName={enc.mapName} />
   {/if}
   {#if !nineveh.connections.length}
     <div

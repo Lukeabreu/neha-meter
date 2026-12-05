@@ -88,6 +88,13 @@ class Settings {
         this.app.meter.breakdown.cpm = true;
         localStorage.setItem("skillUsesOffered", "1");
       }
+      // Deaths and stagger were not sent before, so a stored "off" is the old default and not
+      // a choice. Turned on once; turning them off later sticks.
+      if (!localStorage.getItem("deathsStaggerOffered")) {
+        this.app.meter.deathTime = true;
+        this.app.meter.stagger = true;
+        localStorage.setItem("deathsStaggerOffered", "1");
+      }
       updateClassColors(localStorage.getItem("classColors"));
       updateSyncSettings(localStorage.getItem("syncSettings"));
       updateVersion(localStorage.getItem("version"));

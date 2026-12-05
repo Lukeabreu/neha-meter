@@ -15,6 +15,7 @@ import IconExternalLink from "~icons/lucide/external-link";
 import IconFileClock from "~icons/lucide/file-clock";
 import IconFilter from "~icons/lucide/filter";
 import IconInfo from "~icons/lucide/info";
+import IconLock from "~icons/lucide/lock";
 import IconMenu from "~icons/lucide/menu";
 import IconMinus from "~icons/lucide/minus";
 import IconPointer from "~icons/lucide/pointer";
@@ -50,6 +51,7 @@ export {
   IconFileClock,
   IconFilter,
   IconInfo,
+  IconLock,
   IconMenu,
   IconMinus,
   IconPause,

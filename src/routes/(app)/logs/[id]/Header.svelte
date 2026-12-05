@@ -71,6 +71,9 @@
           </button>
           <span class:text-lime-400={encounter.cleared}>#{id}: </span>
           {encounter.currentBossName || "No Boss"}
+          {#if encounter.neha?.map?.name}
+            <span class="truncate text-sm font-normal text-neutral-400" title="Map">{encounter.neha.map.name}</span>
+          {/if}
         </h1>
       </div>
     </div>

@@ -2,13 +2,23 @@
   import { bossHpBarColors } from "#lib/constants/encounters.ts";
   import { settings } from "#lib/stores.svelte.js";
   import type { Entity } from "#lib/types.ts";
+  import QuickTooltip from "#lib/components/QuickTooltip.svelte";
+  import type { EncounterState } from "#lib/encounter.svelte.js";
+  import { IconLock } from "#lib/icons.ts";
   import { abbreviateNumberSplit, getBossHpBars } from "#lib/utils.ts";
   import { broadcastLiveMessage } from "#lib/utils/live.svelte.js";
   import { onDestroy } from "svelte";
   import { linear } from "svelte/easing";
   import { Tween } from "svelte/motion";
 
-  let { boss }: { boss: Entity } = $props();
+  let {
+    boss,
+    stagger,
+    mapName
+  }: { boss: Entity; stagger?: EncounterState["bossStagger"]; mapName?: string } = $props();
+
+  const staggerClass = { normal: "text-neutral-200", locked: "text-neutral-300", broken: "text-amber-300" };
+  const staggerBar = { normal: "bg-amber-400/80", locked: "bg-neutral-400/80", broken: "bg-amber-300" };
 
   let bossHp = $derived(boss.currentHp < 0 ? 0 : boss.currentHp);
   let bossShield = $derived(boss.currentShield);
@@ -133,9 +143,13 @@
 
   <!-- boss info -->
   <div class="relative h-full px-2 tracking-tighter">
-    <div class="flex h-full items-center justify-center gap-1 px-10">
+    <div class="flex h-full items-center justify-center gap-1 pr-10 {stagger ? 'pl-14' : 'pl-10'}">
       <div class="truncate">
-        {boss.name}
+        {#if mapName}
+          <QuickTooltip tooltip="Map: {mapName}">{boss.name}</QuickTooltip>
+        {:else}
+          {boss.name}
+        {/if}
       </div>
       <!-- name 0k/0k(+0k) (0x)-->
       <div class="flex items-baseline">
@@ -149,6 +163,22 @@
       </div>
     </div>
   </div>
+  {#if stagger}
+    <div class="absolute inset-y-0 left-0 pl-2 text-xs tracking-tight">
+      <QuickTooltip tooltip={stagger.tooltip} class="flex h-full items-center gap-0.5 {staggerClass[stagger.tone]}">
+        {#if stagger.tone === "broken"}
+          {stagger.text}
+        {:else}
+          <span class="text-neutral-400">STG</span>
+          {#if stagger.tone === "locked"}<IconLock class="size-3" />{/if}
+          {stagger.text}
+        {/if}
+      </QuickTooltip>
+    </div>
+    <div class="absolute inset-x-0 bottom-0 h-0.5">
+      <div class="h-full {staggerBar[stagger.tone]}" style="width: {stagger.tone === 'broken' ? 100 : stagger.fraction * 100}%;"></div>
+    </div>
+  {/if}
   {#if boss.isDead || bossHp <= 0}
     <div class="absolute inset-y-0 right-0 pr-2 tracking-tight">
       <div class="flex h-full items-center justify-center">Dead</div>

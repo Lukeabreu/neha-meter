@@ -114,6 +114,7 @@ export interface MeterSettings extends CommonSettings {
   showTimeUntilKill: boolean;
   showBossPace: boolean;
   showEnrage: boolean;
+  showStagger: boolean;
   personalBest: boolean;
   showClassColors: boolean;
   pinSelfParty: boolean;
@@ -208,6 +209,7 @@ export const defaultSettings: AppSettings = {
     showTimeUntilKill: true,
     showBossPace: true,
     showEnrage: true,
+    showStagger: true,
     personalBest: true,
     splitPartyBuffs: true,
     showClassColors: true,
@@ -221,7 +223,7 @@ export const defaultSettings: AppSettings = {
     unbuffedDamage: false,
     unbuffedDps: false,
     damagePercent: true,
-    deathTime: false,
+    deathTime: true,
     incapacitatedTime: false,
     critRate: true,
     critDmg: false,
@@ -237,7 +239,7 @@ export const defaultSettings: AppSettings = {
     percentHatBySup: true,
     supportContrib: false,
     rdpsContrib: false,
-    stagger: false,
+    stagger: true,
     rolledCritRate: false,
     breakdown: {
       damage: true,

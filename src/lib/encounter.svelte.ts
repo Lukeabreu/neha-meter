@@ -507,6 +507,29 @@ export class EncounterState {
     };
   });
 
+  /** Boss stagger gauge; undefined for a boss without one, or when hidden by the setting. */
+  bossStagger = $derived.by(() => {
+    const boss = this.encounter?.currentBoss;
+    const stagger = boss?.neha?.stagger;
+    if (!settings.app.meter.showStagger || !stagger || stagger.max <= 0 || boss?.isDead) return undefined;
+    const fraction = Math.min(Math.max(stagger.left / stagger.max, 0), 1);
+    const amounts = `${Math.round(stagger.left).toLocaleString()} / ${Math.round(stagger.max).toLocaleString()}`;
+    if (stagger.broken) {
+      return { fraction, text: "Broken", tooltip: "Boss stagger broken", tone: "broken" as const };
+    }
+    return {
+      fraction,
+      text: `${Math.round(fraction * 100)}%`,
+      tooltip: stagger.locked
+        ? `Boss stagger gauge locked, hits do not lower it right now (${amounts})`
+        : `Boss stagger gauge left: ${amounts}`,
+      tone: stagger.locked ? ("locked" as const) : ("normal" as const)
+    };
+  });
+
+  /** Name of the map the fight is in; undefined when unknown. */
+  mapName = $derived(this.encounter?.neha?.map?.name ?? undefined);
+
   captureLoss = $derived.by(() => {
     const capture = this.encounter?.neha?.capture;
     if (!capture?.lossy) return undefined;

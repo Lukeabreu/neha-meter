@@ -1,5 +1,26 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.3
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### NEW
+
+- the meter now reads the game through a ping booster
+- a fight opens when the boss enters combat and closes when it leaves combat, and a wipe closes the fight at once
+- deaths: a dead player is marked in the list, and the Deaths and Dead columns show how many times and for how long
+- stagger: a new column shows how much of the boss's stagger gauge each player took, and the boss bar shows what is left of the gauge, when it is locked and when it is broken (new Show Boss Stagger setting)
+- Combat Power is shown before the player's name, and in full when you hover the name
+- the map name is shown where the boss would be when there is no boss, and when you hover the boss name
+- the Diagnostics tab lists traffic that arrives through a ping booster as well
+
+---
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.2
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">

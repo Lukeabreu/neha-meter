@@ -40,7 +40,12 @@
     loaded = true;
   }
 
-  let columns = $derived([...new Set(flows.flatMap((flow) => Object.keys(flow)))]);
+  // Flows of different kinds carry different counters; a column nobody filled would only widen the table.
+  let columns = $derived(
+    [...new Set(flows.flatMap((flow) => Object.keys(flow)))].filter((column) =>
+      flows.some((flow) => flow[column] !== null && flow[column] !== undefined)
+    )
+  );
 
   onMount(refresh);
 </script>
@@ -79,7 +84,7 @@
             {#each flows as flow}
               <tr class="odd:bg-neutral-800/40">
                 {#each columns as column}
-                  <td class="px-2 py-1">{cell(flow[column], column)}</td>
+                  <td class="px-2 py-1 whitespace-nowrap">{cell(flow[column], column)}</td>
                 {/each}
               </tr>
             {/each}

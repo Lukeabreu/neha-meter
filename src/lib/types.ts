@@ -1,4 +1,4 @@
-import type { NehaBossPace, NehaCapture, NehaEnrage } from "./neha/types";
+import type { NehaBossPace, NehaBossStagger, NehaCapture, NehaEnrage, NehaMap } from "./neha/types";
 
 // Fields the Aion 2 backend sends that have no slot in the upstream shapes. All optional:
 // saved encounters and older backends do not carry them.
@@ -9,11 +9,13 @@ export interface NehaEncounterExtras {
   timeToKillMs?: number | null;
   enrage: NehaEnrage | null;
   capture: NehaCapture | null;
+  map: NehaMap | null;
 }
 
 export interface NehaEntityExtras {
   guaranteedCrits: number;
   rolledCritRate: number | null;
+  stagger: NehaBossStagger | null;
 }
 
 export interface NehaSkillExtras {

@@ -2,7 +2,7 @@
   import QuickTooltip from "#lib/components/QuickTooltip.svelte";
   import { percentValue } from "#lib/components/Snippets.svelte";
   import { EncounterState } from "#lib/encounter.svelte.ts";
-  import { IconTriangleAlert } from "#lib/icons.ts";
+  import { IconLock, IconTriangleAlert } from "#lib/icons.ts";
   import { nineveh, settings } from "#lib/stores.svelte.ts";
   import { EntityType } from "#lib/types.ts";
   import { getBossHpBars, timestampToMinutesAndSeconds } from "#lib/utils.ts";
@@ -63,14 +63,14 @@
       <div data-tauri-drag-region class="w-9">
         {durationPretty}
       </div>
-      <div data-tauri-drag-region class="truncate">
+      <div data-tauri-drag-region class="truncate" title={enc.mapName && boss ? `Map: ${enc.mapName}` : undefined}>
         {settings.app.general.miniEdit
           ? "Edit Mode"
           : enc.encounter?.currentBoss
             ? enc.encounter.currentBoss.name
             : !nineveh.connections.length
               ? "Go to Server Select"
-              : "No Boss"}
+              : (enc.mapName ?? "No Boss")}
       </div>
       <div data-tauri-drag-region class="text-neutral-300">
         {#if boss && settings.app.mini.bossHpBar}
@@ -81,6 +81,17 @@
           {/if}
         {/if}
       </div>
+      {#if enc.bossStagger}
+        <QuickTooltip tooltip={enc.bossStagger.tooltip}>
+          <span
+            data-tauri-drag-region
+            class="flex items-center {enc.bossStagger.tone === 'broken' ? 'text-amber-300' : 'text-neutral-300'}"
+          >
+            {#if enc.bossStagger.tone === "locked"}<IconLock class="size-3" data-tauri-drag-region />{/if}
+            {enc.bossStagger.tone === "normal" ? "STG " : ""}{enc.bossStagger.text}
+          </span>
+        </QuickTooltip>
+      {/if}
     </div>
     <div data-tauri-drag-region class="flex items-center gap-1.5 text-nowrap">
       {#if enc.captureLoss}
