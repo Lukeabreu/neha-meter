@@ -138,6 +138,10 @@ export interface MeterSettings extends CommonSettings {
   focusMode: boolean;
   /** Only the rows, always. */
   minimal: boolean;
+  /** A button in the live meter's header that copies the list on screen as text. */
+  copyButton: boolean;
+  /** Hides the live and mini meter outside fights, 10 s after the last one. */
+  combatOnly: boolean;
   /** Strength of the background behind the rows, 0 to 1; text and bars keep their colour. */
   background: number;
   font: "default" | "system" | "mono";
@@ -267,6 +271,8 @@ export const defaultSettings: AppSettings = {
     lockedOpacity: 0.7,
     focusMode: false,
     minimal: false,
+    copyButton: true,
+    combatOnly: false,
     background: 1,
     font: "default",
     barHeight: "normal",

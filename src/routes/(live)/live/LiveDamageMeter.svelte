@@ -8,11 +8,13 @@
   import { addToast } from "#lib/components/Toaster.svelte";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { noGameConnectionText, noGameConnectionTitle } from "#lib/neha/capture.ts";
+  import { copyListText, type CopyList } from "#lib/neha/copyText.ts";
   import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
   import { misc, screenshot, settings } from "#lib/stores.svelte.js";
-  import { MeterState, MeterTab } from "#lib/types.ts";
-  import { isNameValid } from "#lib/utils.ts";
-  import { missingInfo } from "#lib/utils/toasts.ts";
+  import { MeterState, MeterTab, type Entity } from "#lib/types.ts";
+  import { formatPlayerName, isNameValid } from "#lib/utils.ts";
+  import { copyToClipboard } from "#lib/utils/clipboard.ts";
+  import { listCopied, listNotCopied, missingInfo, nothingToCopy } from "#lib/utils/toasts.ts";
 
   import LiveBossInfo from "./LiveBossInfo.svelte";
   import LiveDetails from "./LiveDetails.svelte";
@@ -89,6 +91,44 @@
       scrollToTop();
     }
   }
+  const rowName = (entity: Entity) => formatPlayerName(entity).replace(/^💀 /, "") || entity.class;
+  const skillRows = (entity: Entity) =>
+    Object.values(entity.skills)
+      .map((skill) => ({ name: skill.name, amount: skill.totalDamage }))
+      .sort((a, b) => b.amount - a.amount);
+
+  function shownList(): Omit<CopyList, "durationMs" | "fight"> | undefined {
+    if (!enc.encounter) return undefined;
+    if (tab === MeterTab.DAMAGE) {
+      if (meterState === MeterState.PLAYER && player) {
+        return { tab: "Skills", subject: rowName(player), unit: "", rows: skillRows(player) };
+      }
+      const rows = enc.players.map((p) => ({ name: rowName(p), amount: p.damageStats.damageDealt }));
+      return { tab: "DPS", unit: "DPS", rows };
+    }
+    if (tab === MeterTab.TANK) {
+      const rows = enc.playerDamageTakenSorted.map((p) => ({ name: rowName(p), amount: p.damageStats.damageTaken }));
+      return { tab: "Damage Taken", unit: "DTPS", rows };
+    }
+    if (tab === MeterTab.BOSS) {
+      const boss = focusedBoss ? enc.encounter.entities[focusedBoss] : undefined;
+      if (boss) return { tab: "Boss Skills", subject: boss.name, unit: "", rows: skillRows(boss) };
+      return { tab: "Bosses", unit: "DPS", rows: enc.bosses.map((b) => ({ name: b.name, amount: b.damageStats.damageDealt })) };
+    }
+    return undefined;
+  }
+
+  async function copyShownList() {
+    const list = shownList();
+    const fight = enc.encounter?.currentBossName || enc.mapName;
+    const text = list ? copyListText({ ...list, fight, durationMs: enc.duration }) : "";
+    if (!text) {
+      addToast(nothingToCopy);
+      return;
+    }
+    addToast((await copyToClipboard(text)) ? listCopied : listNotCopied);
+  }
+
   function scrollToTop() {
     window.scrollTo(0, 0);
   }
@@ -113,7 +153,7 @@
   onmouseleave={() => (hovering = false)}
 >
   {#if !hideChrome}
-    <LiveEncounterInfo {enc} {screenshotDiv} />
+    <LiveEncounterInfo {enc} {screenshotDiv} copyList={copyShownList} />
   {/if}
   {#if showBoss && enc.encounter?.currentBoss}
     <LiveBossInfo

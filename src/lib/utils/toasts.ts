@@ -171,3 +171,30 @@ export const bannedEvent: AddToastProps<ToastData> = {
   },
   closeDelay: 99999999
 };
+
+export const listCopied: AddToastProps<ToastData> = {
+  data: {
+    title: "",
+    description: "List copied, ready to paste in a chat",
+    color: success
+  },
+  closeDelay: 1800
+};
+
+export const listNotCopied: AddToastProps<ToastData> = {
+  data: {
+    title: "",
+    description: "Not copied: the clipboard refused it",
+    color: error
+  },
+  closeDelay: 2500
+};
+
+export const nothingToCopy: AddToastProps<ToastData> = {
+  data: {
+    title: "",
+    description: "This tab has no list to copy",
+    color: error
+  },
+  closeDelay: 2500
+};

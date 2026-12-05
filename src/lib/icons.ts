@@ -5,6 +5,7 @@ import IconArrowLeft from "~icons/lucide/arrow-left";
 import IconArrowUp from "~icons/lucide/arrow-up";
 import IconCalendar from "~icons/lucide/calendar";
 import IconCamera from "~icons/lucide/camera";
+import IconCopy from "~icons/lucide/copy";
 import IconChevronDown from "~icons/lucide/chevron-down";
 import IconChevronFirst from "~icons/lucide/chevron-first";
 import IconChevronLast from "~icons/lucide/chevron-last";
@@ -39,6 +40,7 @@ export {
   IconArrowUp,
   IconCalendar,
   IconCamera,
+  IconCopy,
   IconChevronDown,
   IconChevronFirst,
   IconChevronLast,

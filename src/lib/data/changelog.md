@@ -11,6 +11,9 @@
 
 - settings, Meter: Pin Me to Top lists your own row first, Dim Dead Players fades the row of a player who is dead, Full Numbers shows damage and DPS as 141,645 instead of 141.6k, Max Rows limits how many players the meter lists (your own row always stays), and Meter Opacity sets how see-through the meter is; each applies to the live and the mini meter as soon as you change it
 - settings, Meter: Show Rank Numbers, Show Only My Damage, First Place at the Bottom, Focus Mode (hides the header, boss bar and tabs during a fight), Minimal Meter (only the rows), Background (how dark the background is, text and bars stay solid), Locked Opacity (how see-through the meter is while clicks pass through it), Meter Font and Row Height
+- live meter: a Copy button in the header copies the list on screen as text, ready to paste in a chat: the DPS list, a player's skills, the damage taken or the bosses, every row with its value and share (Settings, Meter: Copy Button)
+- settings, Meter: Only Show During Combat shows the live and the mini meter only during a fight and hides them 10 s after it ends; off unless you turn it on
+- the meter, the logs and the window icon now show the Neha Meter icon
 - skill breakdown: an Evaded % column shows how many of a skill's hits the target evaded
 - a new meter starts with the columns most AION 2 meters show: DPS and the damage share, with crit, perfect and front or back attack columns off until you turn them on; the skill breakdown now shows average damage, multi-hit and DoT by default. Settings you already changed stay as they are
 

@@ -837,6 +837,8 @@
         {@render settingOption("meter", "firstAtBottom", "First Place at the Bottom", "List the live meter from the last place up, for a meter low on the screen.")}
         {@render settingOption("meter", "focusMode", "Focus Mode", "Hide the header, boss bar and tabs during a fight. Hover the meter to bring them back.")}
         {@render settingOption("meter", "minimal", "Minimal Meter", "Show only the player rows, always. Hover the meter to bring the header and tabs back.")}
+        {@render settingOption("meter", "copyButton", "Copy Button", "A button in the live meter's header that copies the list on screen as text, ready to paste in a chat.")}
+        {@render settingOption("meter", "combatOnly", "Only Show During Combat", "Show the live and the mini meter only during a fight, hiding them 10 s after it ends.")}
         <label class="flex items-center gap-2">
           <select
             bind:value={settings.app.meter.font}

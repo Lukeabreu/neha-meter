@@ -71,7 +71,7 @@
     </QuickTooltip>
   {:else if entity.entityType === EntityType.NPC_BONUS}
     <QuickTooltip tooltip="NPC encounter bonuses">
-      <img class="table-cell size-5" src="/images/icons/boss.png" alt="NPC encounter bonuses" />
+      <img class="table-cell size-5" src="/images/icons/app.png" alt="NPC encounter bonuses" />
     </QuickTooltip>
   {:else}
     <ClassTooltip {entity} />

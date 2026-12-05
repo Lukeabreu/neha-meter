@@ -13,6 +13,7 @@
   import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
   import { misc, settings } from "#lib/stores.svelte.ts";
   import type { EncounterEvent } from "#lib/types.ts";
+  import { combatOnlyWindow } from "#lib/utils/combatShow.svelte.ts";
   import { trackPersonalBest } from "#lib/utils/personalBest.svelte.ts";
   import { zoneChange } from "#lib/utils/toasts.ts";
 
@@ -31,6 +32,10 @@
   let zoneTimeout: ReturnType<typeof setTimeout> | undefined;
 
   trackPersonalBest(enc, () => settings.app.general.mini && !settings.app.general.miniEdit);
+  combatOnlyWindow(
+    () => settings.app.meter.combatOnly && settings.app.general.mini && !settings.app.general.miniEdit,
+    () => enc.encounter
+  );
 
   onMount(() => {
     const interval = setInterval(() => {

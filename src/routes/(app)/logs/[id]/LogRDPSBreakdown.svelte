@@ -279,7 +279,7 @@
   // icon of the StatSource; not necessarily the icon of the source of the StatSource
   function statSourceIcon(src: StatSource): string {
     if (src[0] === StatSourceType.Domination || src[0] === StatSourceType.NpcWeakness) {
-      return "/images/icons/boss.png";
+      return "/images/icons/app.png";
     }
     if (src[0] === StatSourceType.Composite) {
       // use original source for composite types
@@ -410,7 +410,7 @@
 
     // guardian raid npc
     if (origin.t === "gr") {
-      return "/images/icons/boss.png";
+      return "/images/icons/app.png";
     }
 
     return "/images/skills/unknown.png";
@@ -538,7 +538,7 @@
   {:else if playerEntity.classId}
     <img src={getClassIcon(playerEntity.classId)} alt={playerEntity.class} class={clazz} />
   {:else}
-    <img src="/images/icons/boss.png" alt="Boss" class={clazz} />
+    <img src="/images/icons/app.png" alt="Boss" class={clazz} />
   {/if}
 {/snippet}
 
@@ -758,7 +758,7 @@
                     <span class="border-b border-dashed text-xs text-neutral-300">+{group.origins.length - 1}</span>
                   {/if}
                 {:else if unknownAndBossOnly}
-                  <img src="/images/icons/boss.png" alt="Raid Mechanics" class="size-4 rounded-sm" />
+                  <img src="/images/icons/app.png" alt="Raid Mechanics" class="size-4 rounded-sm" />
                   <span class="truncate">Raid Mechanics</span>
                 {:else}
                   <img src="/images/skills/unknown.png" alt="Unknown Source" class="size-4 rounded-sm" />

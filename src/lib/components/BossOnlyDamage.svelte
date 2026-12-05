@@ -9,5 +9,5 @@
 </script>
 
 <QuickTooltip class="shrink-0" tooltip="Boss Only Damage">
-  <img src={"/images/icons/boss.png"} alt="Boss Only Damage" style="width: {width}rem;" />
+  <img src={"/images/icons/app.png"} alt="Boss Only Damage" style="width: {width}rem;" />
 </QuickTooltip>

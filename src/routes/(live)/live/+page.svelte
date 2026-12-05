@@ -20,6 +20,7 @@
   import { EncounterState } from "#lib/encounter.svelte.ts";
   import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
   import { misc, settings } from "#lib/stores.svelte.ts";
+  import { combatOnlyWindow } from "#lib/utils/combatShow.svelte.ts";
   import { trackPersonalBest } from "#lib/utils/personalBest.svelte.ts";
   import {
     adminAlert,
@@ -45,6 +46,10 @@
   let bannedToastId: string | undefined;
 
   trackPersonalBest(enc, () => !settings.app.general.mini);
+  combatOnlyWindow(
+    () => settings.app.meter.combatOnly && !settings.app.general.mini,
+    () => enc.encounter
+  );
 
   function trackTimeout(fn: () => void, ms: number) {
     const id = setTimeout(() => {
