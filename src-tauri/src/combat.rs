@@ -12,14 +12,17 @@ use std::{
 
 use neha_core::{CombatEvent, HitPosition, Player, Skill, TargetKind};
 use neha_protocol::{
-    CombatRecord, DamageRecord, DespawnRecord, HitSide, IdentityRecord, PartyRecord, SpawnRecord,
+    BattleRecord, BuffEndRecord, CombatRecord, DamageRecord, DespawnRecord, HealthRecord, HitSide,
+    IdentityRecord, PartyHealthRecord, PartyRecord, SpawnRecord, StaggerRecord,
 };
 
-use crate::encounter::{Boss, Hit};
+use crate::encounter::{Boss, Hit, StaggerGauge};
 
 const UNKNOWN_CLASS: &str = "Unknown";
-// The wire codes of some training dummies have no entry in the NPC table.
-const DUMMY_NAME: &str = "Training Scarecrow";
+const BUFF_END_DIED: u8 = 19;
+// Party health lags the target's own frames by about half a second, so for this long
+// after one of those it may still tell the state from before.
+const PARTY_HEALTH_LAG_MS: u64 = 1_500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Actor {
@@ -45,6 +48,52 @@ pub enum FeedMessage {
     },
     /// What counted players gave to players since the last message: heals, never damage.
     HealsLeftOut(u64),
+    /// A boss entered or left combat.
+    BossCombat {
+        timestamp_ms: u64,
+        boss: Boss,
+        in_combat: bool,
+    },
+    /// The local player was placed in a map, other than the one it was in.
+    Map {
+        timestamp_ms: u64,
+        id: u32,
+    },
+    Death {
+        timestamp_ms: u64,
+        id: u64,
+    },
+    Revive {
+        timestamp_ms: u64,
+        id: u64,
+    },
+    /// The local player and every party member it knows of are dead.
+    Wipe {
+        timestamp_ms: u64,
+    },
+    /// The stagger gauge of a boss moved; `drop` is what it lost, taken off by the actor
+    /// `by` when one hit can be told apart as the cause.
+    Stagger {
+        timestamp_ms: u64,
+        id: u64,
+        gauge: StaggerGauge,
+        drop: u64,
+        by: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Vital {
+    dead: bool,
+    // When the actor's own health or effects last changed what it is.
+    direct_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StaggerHit {
+    boss: u32,
+    actor: u32,
+    raw_skill_id: u32,
 }
 
 type Class = (u32, &'static str);
@@ -60,6 +109,15 @@ pub struct CombatFeed {
     party: HashSet<String>,
     bosses: HashMap<u32, Boss>,
     healed: u64,
+    map: Option<u32>,
+    vitals: HashMap<u32, Vital>,
+    // The members other than the local player, by the ids their health comes with.
+    party_actors: HashSet<u32>,
+    // Hits on a boss in the instant the next stagger frame would come with.
+    stagger_hits: Vec<StaggerHit>,
+    stagger_hits_ms: u64,
+    // What a skill takes off the gauge; the damage of the hit does not change it.
+    stagger_sizes: HashMap<u32, u64>,
     show_others: Arc<AtomicBool>,
     sink: Option<mpsc::Sender<FeedMessage>>,
 }
@@ -73,6 +131,12 @@ impl CombatFeed {
             party: HashSet::new(),
             bosses: HashMap::new(),
             healed: 0,
+            map: None,
+            vitals: HashMap::new(),
+            party_actors: HashSet::new(),
+            stagger_hits: Vec::new(),
+            stagger_hits_ms: 0,
+            stagger_sizes: HashMap::new(),
             show_others,
             sink: Some(sink),
         }
@@ -113,34 +177,273 @@ impl CombatFeed {
                     hits.extend(hit);
                 }
                 CombatRecord::Spawn(spawn) => self.spawn(&spawn),
-                CombatRecord::Health(health) => {
-                    if let Some(boss) = self.bosses.get_mut(&health.actor_id) {
-                        boss.hp = u64::from(health.hp);
-                        let message = FeedMessage::BossHealth {
-                            timestamp_ms,
-                            id: boss.id,
-                            hp: boss.hp,
-                        };
-                        // The hit that kills comes ahead of the health it leaves, and the
-                        // meter has to count it before the fight is closed.
-                        self.flush(&mut hits);
-                        self.send(message);
-                    }
-                }
+                CombatRecord::Health(health) => self.health(timestamp_ms, health, &mut hits),
                 CombatRecord::Party(party) => self.join(party),
                 CombatRecord::Despawn(despawn) => {
                     if let Some(boss) = self.despawn(despawn) {
-                        self.flush(&mut hits);
-                        self.send(FeedMessage::BossDespawn {
-                            timestamp_ms,
-                            id: boss.id,
-                            died: despawn.died,
-                        });
+                        self.emit(
+                            &mut hits,
+                            FeedMessage::BossDespawn {
+                                timestamp_ms,
+                                id: boss.id,
+                                died: despawn.died,
+                            },
+                        );
                     }
                 }
+                CombatRecord::Map(map) => {
+                    if self.map != Some(map.map_id) {
+                        log::info!("combat: map {} after {:?}", map.map_id, self.map);
+                        self.map = Some(map.map_id);
+                        self.emit(
+                            &mut hits,
+                            FeedMessage::Map {
+                                timestamp_ms,
+                                id: map.map_id,
+                            },
+                        );
+                    }
+                }
+                CombatRecord::Battle(battle) => self.battle(timestamp_ms, battle, &mut hits),
+                CombatRecord::PartyHealth(health) => {
+                    self.party_health(timestamp_ms, health, &mut hits);
+                }
+                CombatRecord::BuffEnd(end) => self.buff_end(timestamp_ms, end, &mut hits),
+                CombatRecord::Stagger(stagger) => self.stagger(timestamp_ms, stagger, &mut hits),
+                CombatRecord::Buff(_) | CombatRecord::SkillUse(_) => {}
             }
         }
         self.flush(&mut hits);
+    }
+
+    // The hits decoded ahead of a message happened before it, and the meter has to count
+    // them first: the hit that kills comes ahead of the health it leaves.
+    fn emit(&mut self, hits: &mut Vec<Hit>, message: FeedMessage) {
+        self.flush(hits);
+        self.send(message);
+    }
+
+    fn health(&mut self, timestamp_ms: u64, health: HealthRecord, hits: &mut Vec<Hit>) {
+        if let Some(boss) = self.bosses.get_mut(&health.actor_id) {
+            boss.hp = u64::from(health.hp);
+            let message = FeedMessage::BossHealth {
+                timestamp_ms,
+                id: boss.id,
+                hp: boss.hp,
+            };
+            self.emit(hits, message);
+        } else if self.local == Some(health.actor_id) {
+            self.vital(timestamp_ms, health.actor_id, health.hp > 0, true, hits);
+        } else if health.hp > 0 && self.is_player(health.actor_id) {
+            // Only a revive: another player's death is told by its effects and its party health.
+            self.vital(timestamp_ms, health.actor_id, true, true, hits);
+        }
+    }
+
+    fn party_health(&mut self, timestamp_ms: u64, health: PartyHealthRecord, hits: &mut Vec<Hit>) {
+        if self.party_actors.insert(health.actor_id) {
+            log::info!(
+                "combat: party member actor={} name={:?} hp={}/{}",
+                health.actor_id,
+                self.actors.get(&health.actor_id).map(|actor| &actor.name),
+                health.hp,
+                health.max_hp
+            );
+        }
+        self.vital(timestamp_ms, health.actor_id, health.hp > 0, false, hits);
+    }
+
+    fn buff_end(&mut self, timestamp_ms: u64, end: BuffEndRecord, hits: &mut Vec<Hit>) {
+        let player = self.is_player(end.target_id) || self.party_actors.contains(&end.target_id);
+        if end.reason == BUFF_END_DIED && player {
+            self.vital(timestamp_ms, end.target_id, false, true, hits);
+        }
+    }
+
+    /// Notes whether a player is alive; `direct` when the player's own frames say so
+    /// rather than the party's view of it.
+    fn vital(
+        &mut self,
+        timestamp_ms: u64,
+        actor_id: u32,
+        alive: bool,
+        direct: bool,
+        hits: &mut Vec<Hit>,
+    ) {
+        let vital = self.vitals.entry(actor_id).or_default();
+        let lagging = !direct
+            && vital
+                .direct_ms
+                .is_some_and(|at| timestamp_ms.saturating_sub(at) < PARTY_HEALTH_LAG_MS);
+        if lagging || vital.dead != alive {
+            return;
+        }
+        vital.dead = !alive;
+        if direct {
+            vital.direct_ms = Some(timestamp_ms);
+        }
+        let name = self.actors.get(&actor_id).map(|actor| actor.name.as_str());
+        let id = u64::from(actor_id);
+        if alive {
+            log::info!("combat: revive actor={actor_id} name={name:?}");
+            self.emit(hits, FeedMessage::Revive { timestamp_ms, id });
+            return;
+        }
+        log::info!(
+            "combat: death actor={actor_id} name={name:?} from {}",
+            if direct {
+                "its own frames"
+            } else {
+                "party health"
+            }
+        );
+        self.emit(hits, FeedMessage::Death { timestamp_ms, id });
+        if self.wiped() {
+            log::info!(
+                "combat: wipe, the local player and {} party members are dead",
+                self.party_actors.len()
+            );
+            self.emit(hits, FeedMessage::Wipe { timestamp_ms });
+        }
+    }
+
+    fn wiped(&self) -> bool {
+        let dead = |actor_id: &u32| self.vitals.get(actor_id).is_some_and(|vital| vital.dead);
+        self.local.is_some_and(|local| dead(&local)) && self.party_actors.iter().all(dead)
+    }
+
+    // A player leaves combat a few seconds after its last hit and comes back on the next,
+    // so only a boss's own flag marks a fight.
+    fn battle(&mut self, timestamp_ms: u64, battle: BattleRecord, hits: &mut Vec<Hit>) {
+        let Some(boss) = self
+            .bosses
+            .get(&battle.actor_id)
+            .filter(|boss| !boss.dummy)
+            .cloned()
+        else {
+            return;
+        };
+        // A boss can be put back in combat by a frame that follows its death.
+        if battle.in_combat && boss.hp == 0 {
+            log::info!(
+                "combat: boss actor={} name={} entered combat dead, ignored",
+                boss.id,
+                boss.name
+            );
+            return;
+        }
+        log::info!(
+            "combat: boss actor={} name={} in_combat={} hp={}/{}",
+            boss.id,
+            boss.name,
+            battle.in_combat,
+            boss.hp,
+            boss.max_hp
+        );
+        self.emit(
+            hits,
+            FeedMessage::BossCombat {
+                timestamp_ms,
+                boss,
+                in_combat: battle.in_combat,
+            },
+        );
+    }
+
+    fn stagger(&mut self, timestamp_ms: u64, record: StaggerRecord, hits: &mut Vec<Hit>) {
+        let (actor_id, gauge) = match record {
+            StaggerRecord::Gauge {
+                actor_id,
+                left,
+                max,
+                locked,
+            } => (
+                actor_id,
+                StaggerGauge {
+                    left,
+                    max,
+                    locked,
+                    broken: false,
+                },
+            ),
+            StaggerRecord::Broken { actor_id } => {
+                let max = self
+                    .bosses
+                    .get(&actor_id)
+                    .and_then(|boss| boss.stagger)
+                    .map_or(0, |gauge| gauge.max);
+                (
+                    actor_id,
+                    StaggerGauge {
+                        left: 0,
+                        max,
+                        locked: false,
+                        broken: true,
+                    },
+                )
+            }
+        };
+        let Some(boss) = self.bosses.get_mut(&actor_id) else {
+            return;
+        };
+        // A gauge seen for the first time is taken as full before it.
+        let before = boss.stagger.map_or(gauge.max, |previous| previous.left);
+        let drop = u64::from(before.saturating_sub(gauge.left));
+        boss.stagger = Some(gauge);
+        let id = boss.id;
+        if gauge.broken {
+            log::info!("combat: boss actor={id} name={} staggered", boss.name);
+        }
+        let by = (drop > 0)
+            .then(|| self.stagger_cause(timestamp_ms, actor_id, drop))
+            .flatten();
+        self.emit(
+            hits,
+            FeedMessage::Stagger {
+                timestamp_ms,
+                id,
+                gauge,
+                drop,
+                by: by.map(u64::from),
+            },
+        );
+    }
+
+    /// The actor of the hit a drop of the gauge came with: the only actor that hit the
+    /// boss in that instant, or the only one whose skill is known to take that much.
+    fn stagger_cause(&mut self, timestamp_ms: u64, boss: u32, drop: u64) -> Option<u32> {
+        if self.stagger_hits_ms != timestamp_ms {
+            return None;
+        }
+        let on_boss: Vec<usize> = (0..self.stagger_hits.len())
+            .filter(|&index| self.stagger_hits[index].boss == boss)
+            .collect();
+        let one_actor = |indices: &[usize]| {
+            let first = indices
+                .first()
+                .map(|&index| self.stagger_hits[index].actor)?;
+            indices
+                .iter()
+                .all(|&index| self.stagger_hits[index].actor == first)
+                .then_some(indices[0])
+        };
+        let chosen = one_actor(&on_boss).or_else(|| {
+            let sized: Vec<usize> = on_boss
+                .iter()
+                .copied()
+                .filter(|&index| {
+                    self.stagger_sizes
+                        .get(&self.stagger_hits[index].raw_skill_id)
+                        == Some(&drop)
+                })
+                .collect();
+            one_actor(&sized)
+        })?;
+        let hit = self.stagger_hits.remove(chosen);
+        if on_boss.len() == 1 {
+            self.stagger_sizes.insert(hit.raw_skill_id, drop);
+        }
+        Some(hit.actor)
     }
 
     fn flush(&mut self, hits: &mut Vec<Hit>) {
@@ -192,6 +495,7 @@ impl CombatFeed {
                 if party != self.party {
                     self.party = party;
                     self.log_party();
+                    self.drop_departed();
                 }
             }
             PartyRecord::Member(member) => {
@@ -201,12 +505,29 @@ impl CombatFeed {
                 }
             }
             PartyRecord::Left => {
-                if !self.party.is_empty() {
+                if !self.party.is_empty() || !self.party_actors.is_empty() {
                     log::info!("combat: party left");
                     self.party.clear();
+                    self.party_actors.clear();
                 }
             }
         }
+    }
+
+    // A member whose name the roster no longer lists left; one never named stays, so a
+    // wipe is missed rather than called while somebody is still up.
+    fn drop_departed(&mut self) {
+        let actors = &self.actors;
+        let party = &self.party;
+        self.party_actors.retain(|actor_id| {
+            let stays = actors
+                .get(actor_id)
+                .is_none_or(|actor| party.contains(&actor.name));
+            if !stays {
+                log::info!("combat: party member actor={actor_id} left");
+            }
+            stays
+        });
     }
 
     fn log_party(&self) {
@@ -230,7 +551,6 @@ impl CombatFeed {
         let dummy = unowned && neha_catalog::training_dummy(spawn.npc_code);
         let name = match npc {
             Some(npc) if npc.boss || spawn.boss || dummy => npc.name,
-            None if dummy => DUMMY_NAME,
             _ => {
                 // The id may have belonged to a boss of a zone left behind.
                 self.bosses.remove(&spawn.actor_id);
@@ -255,6 +575,7 @@ impl CombatFeed {
             max_hp: u64::from(spawn.max_hp),
             npc_code: spawn.npc_code,
             dummy,
+            stagger: None,
         };
         self.bosses.insert(spawn.actor_id, boss);
     }
@@ -305,6 +626,17 @@ impl CombatFeed {
             // does to itself is not an attack on it.
             .filter(|boss| boss.hp > 0 && damage.actor_id != damage.target_id)
             .cloned();
+        if boss.is_some() && !damage.over_time {
+            if self.stagger_hits_ms != timestamp_ms {
+                self.stagger_hits.clear();
+                self.stagger_hits_ms = timestamp_ms;
+            }
+            self.stagger_hits.push(StaggerHit {
+                boss: damage.target_id,
+                actor: damage.actor_id,
+                raw_skill_id: damage.raw_skill_id,
+            });
+        }
         let event = self.damage_event(timestamp_ms, damage, boss.is_some());
         (boss.is_some() || event.is_some()).then_some(Hit {
             timestamp_ms,
@@ -546,6 +878,7 @@ mod tests {
             max_hp: 1_000,
             npc_code: AULDOR_CODE,
             dummy: false,
+            stagger: None,
         }
     }
 
@@ -988,7 +1321,10 @@ mod tests {
 
     #[test]
     fn training_dummy_is_named_where_a_boss_would_be() {
-        for npc_code in [SCARECROW_CODE, WIRE_SCARECROW_CODE] {
+        for (npc_code, name) in [
+            (SCARECROW_CODE, "Training Scarecrow"),
+            (WIRE_SCARECROW_CODE, "Melee Training Scarecrow"),
+        ] {
             let (mut feed, events) = feed();
             feed.apply([spawn(500, npc_code, false), hit(10, 300, 500, 100)]);
             let bosses = events.bosses();
@@ -996,7 +1332,7 @@ mod tests {
                 panic!("npc {npc_code} is not a named target: {bosses:?}");
             };
             assert!(dummy.dummy, "npc {npc_code}");
-            assert_eq!(dummy.name, "Training Scarecrow");
+            assert_eq!(dummy.name, name);
             assert_eq!(dummy.npc_code, npc_code);
         }
     }

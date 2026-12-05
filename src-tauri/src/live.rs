@@ -3,7 +3,7 @@
 //! the raw segments.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{BufWriter, Write},
     path::PathBuf,
@@ -13,13 +13,13 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use neha_capture::{CaptureError, CapturedSegment, FlowKey, PacketSource, TraceSource};
 use neha_protocol::{
-    CombatRecord, GAP_TIMEOUT_MS, GameFrame, SessionDecoder, SessionEvent, StreamStats,
-    decode_frame,
+    CombatRecord, GAP_TIMEOUT_MS, GameFrame, SessionDecoder, SessionError, SessionEvent,
+    StreamStats, TunnelDecoder, TunnelEvent, TunnelSessionId, decode_frame, is_tunnel_stream,
 };
 use serde::Serialize;
 
@@ -61,6 +61,8 @@ const UNDECODED_LOGGED_BYTES: usize = 96;
 const MAX_FLOWS: usize = 512;
 const STALE_FLOW_MS: u64 = 60_000;
 const REPORT_INTERVAL_MS: u64 = 10_000;
+// How often holes are given up on flows that went quiet, on the capture clock.
+const EXPIRE_INTERVAL_MS: u64 = 1_000;
 const REPORTED_OPCODES: usize = 24;
 // Flows that never framed as game traffic are only sampled, so a recording cannot
 // turn into a dump of everything else the machine received.
@@ -147,6 +149,10 @@ pub struct FlowReport {
     pub bytes: u64,
     pub frames: u64,
     pub records: u64,
+    /// The tunnel session a route carries, or the session a row stands for.
+    pub tunnel_session: Option<TunnelSessionId>,
+    /// How many routes a tunnel session row is carried over; 0 on any other row.
+    pub routes: usize,
     #[serde(flatten)]
     pub stream: StreamStats,
 }
@@ -154,7 +160,7 @@ pub struct FlowReport {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct CaptureDiagnostics {
     pub totals: LossTotals,
-    /// The game flows still open.
+    /// The game flows still open, then the routes and the sessions of game tunnels.
     pub flows: Vec<FlowReport>,
 }
 
@@ -200,7 +206,7 @@ pub fn start(
 
     if let Some(path) = std::env::var_os(TRACE_ENV).map(PathBuf::from) {
         let trace = path.clone();
-        return match spawn(move || TraceSource::from_path(trace), tracker) {
+        return match spawn(move || TraceSource::from_path(trace), tracker, false) {
             Ok(()) => Mode::Replay(path),
             Err(error) => Mode::Demo(format!("trace {} is not readable: {error}", path.display())),
         };
@@ -216,7 +222,7 @@ fn start_live(tracker: FlowTracker) -> Mode {
             ..Default::default()
         })
     };
-    match spawn(open, tracker) {
+    match spawn(open, tracker, true) {
         Ok(()) => Mode::Live,
         Err(error) => Mode::Demo(format!("WinDivert capture is not available: {error}")),
     }
@@ -228,8 +234,9 @@ fn start_live(_tracker: FlowTracker) -> Mode {
 }
 
 // The source is opened inside its own thread because capture handles are not
-// guaranteed to be `Send`; only the outcome crosses back.
-fn spawn<S, F>(open: F, mut tracker: FlowTracker) -> Result<(), String>
+// guaranteed to be `Send`; only the outcome crosses back. `timer` gives up holes on the
+// wall clock too, which only matches capture times on a live source.
+fn spawn<S, F>(open: F, mut tracker: FlowTracker, timer: bool) -> Result<(), String>
 where
     S: PacketSource,
     F: FnOnce() -> Result<S, CaptureError> + Send + 'static,
@@ -240,7 +247,11 @@ where
         .spawn(move || match open() {
             Ok(source) => {
                 let _ = opened.send(Ok(()));
-                run(source, &mut tracker);
+                if timer {
+                    run_with_timer(source, tracker);
+                } else {
+                    run(source, &mut tracker);
+                }
             }
             Err(error) => {
                 let _ = opened.send(Err(error.to_string()));
@@ -252,11 +263,55 @@ where
         .map_err(|error| format!("capture source did not open: {error}"))?
 }
 
-fn run(mut source: impl PacketSource, tracker: &mut FlowTracker) {
+fn run(source: impl PacketSource, tracker: &mut FlowTracker) {
+    read(source, |segment| {
+        tracker.push(segment);
+        true
+    });
+    tracker.finish();
+}
+
+// A capture source blocks until a packet comes, so the flows are decoded on a thread of
+// their own that can wake up without one.
+fn run_with_timer(source: impl PacketSource, mut tracker: FlowTracker) {
+    let (segments, incoming) = mpsc::channel::<CapturedSegment>();
+    let decoding = thread::Builder::new()
+        .name("neha-decode".to_owned())
+        .spawn(move || {
+            loop {
+                match incoming.recv_timeout(Duration::from_millis(EXPIRE_INTERVAL_MS)) {
+                    Ok(segment) => tracker.push(segment),
+                    Err(mpsc::RecvTimeoutError::Timeout) => tracker.expire(wall_clock_ms()),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            tracker.finish();
+        });
+    let decoding = match decoding {
+        Ok(decoding) => decoding,
+        Err(error) => {
+            log::error!("capture: decode thread did not start: {error}");
+            return;
+        }
+    };
+    read(source, |segment| segments.send(segment).is_ok());
+    drop(segments);
+    if decoding.join().is_err() {
+        log::error!("capture: decode thread stopped on a panic");
+    }
+}
+
+/// Hands every segment of `source` to `push` until the source ends or `push` refuses one.
+fn read(mut source: impl PacketSource, mut push: impl FnMut(CapturedSegment) -> bool) {
     let mut skipped_packets: u64 = 0;
     loop {
         match source.next_segment() {
-            Ok(Some(segment)) => tracker.push(segment),
+            Ok(Some(segment)) => {
+                if !push(segment) {
+                    log::error!("capture: stopped, the decoder is gone");
+                    break;
+                }
+            }
             Ok(None) => {
                 log::info!("capture: source ended");
                 break;
@@ -273,8 +328,15 @@ fn run(mut source: impl PacketSource, tracker: &mut FlowTracker) {
             }
         }
     }
-    tracker.finish();
     log::info!("capture: thread finished, skipped packets={skipped_packets}");
+}
+
+fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            duration.as_millis().try_into().unwrap_or(u64::MAX)
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -284,6 +346,8 @@ pub enum FlowStatus {
     Game,
     Tls,
     Failed,
+    /// A route of a tunnel: its frames are counted on the session it carries.
+    Tunnel,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -315,6 +379,9 @@ struct FlowState {
     pending: Vec<(u64, CombatRecord)>,
     changed: bool,
     last_seen_ms: u64,
+    tunnel_session: Option<TunnelSessionId>,
+    // The routes a tunnel session row is carried over.
+    routes: Vec<FlowKey>,
 }
 
 impl FlowState {
@@ -337,7 +404,34 @@ impl FlowState {
             pending: Vec::new(),
             changed: false,
             last_seen_ms: 0,
+            tunnel_session: None,
+            routes: Vec::new(),
         }
+    }
+
+    fn tunnel_session(session: TunnelSessionId) -> Self {
+        Self {
+            decoder: None,
+            tunnel_session: Some(session),
+            ..Self::new()
+        }
+    }
+
+    fn classify(&mut self) -> bool {
+        let game = self.status == FlowStatus::Unknown
+            && self.frames >= GAME_MIN_FRAMES
+            && self.known_frames > 0;
+        if game {
+            self.status = FlowStatus::Game;
+            self.was_game = true;
+        }
+        game
+    }
+
+    fn stop_decoding(&mut self, status: FlowStatus) {
+        self.status = status;
+        self.decoder = None;
+        self.pending = Vec::new();
     }
 
     fn is_recordable(&self) -> bool {
@@ -416,11 +510,17 @@ impl FlowState {
             bytes: self.bytes,
             frames: self.frames,
             records: self.records,
+            tunnel_session: self.tunnel_session,
+            routes: self.routes.len(),
             stream: self.stream,
         }
     }
 
     fn describe(&self, flow: FlowKey) -> String {
+        self.describe_as(&format!("{} -> :{}", flow.source, flow.destination.port()))
+    }
+
+    fn describe_as(&self, label: &str) -> String {
         let mut opcodes: Vec<_> = self.opcodes.iter().collect();
         opcodes.sort_by(|left, right| right.1.count.cmp(&left.1.count).then(left.0.cmp(right.0)));
         let listed: Vec<String> = opcodes
@@ -434,9 +534,7 @@ impl FlowState {
             })
             .collect();
         format!(
-            "{} -> :{} status={:?} segments={} bytes={} frames={} {} records={} undecoded={} distinct_opcodes={} top=[{}]",
-            flow.source,
-            flow.destination.port(),
+            "{label} status={:?} segments={} bytes={} frames={} {} records={} undecoded={} distinct_opcodes={} top=[{}]",
             self.status,
             self.segments,
             self.bytes,
@@ -477,30 +575,43 @@ fn looks_like_tls(payload: &[u8]) -> bool {
 
 struct FlowTracker {
     flows: HashMap<FlowKey, FlowState>,
+    // One for every tunnel route: a session's messages come over any of them.
+    tunnel: TunnelDecoder,
+    sessions: HashMap<TunnelSessionId, FlowState>,
     recorder: Recorder,
     feed: CombatFeed,
     health: CaptureHealth,
     closed_game: LossTotals,
     game_seen: bool,
     last_report_ms: u64,
+    last_expire_ms: u64,
 }
 
 impl FlowTracker {
     fn new(recorder: Recorder, feed: CombatFeed, health: CaptureHealth) -> Self {
         Self {
             flows: HashMap::new(),
+            tunnel: TunnelDecoder::new(),
+            sessions: HashMap::new(),
             recorder,
             feed,
             health,
             closed_game: LossTotals::default(),
             game_seen: false,
             last_report_ms: 0,
+            last_expire_ms: 0,
         }
     }
 
+    // A route only carries a session's messages; what the session lost is counted there.
     fn game_totals(&self) -> LossTotals {
         let mut totals = self.closed_game;
-        for state in self.flows.values().filter(|state| state.was_game) {
+        let streams = self
+            .flows
+            .values()
+            .filter(|state| state.status != FlowStatus::Tunnel)
+            .chain(self.sessions.values());
+        for state in streams.filter(|state| state.was_game) {
             totals.add(&state.stream);
         }
         totals
@@ -514,6 +625,14 @@ impl FlowTracker {
             .map(|(flow, state)| state.report(*flow))
             .collect();
         flows.sort_by_key(|report| (report.flow.source, report.flow.destination));
+        let mut sessions: Vec<FlowReport> = self
+            .sessions
+            .values()
+            .filter(|state| state.was_game)
+            .filter_map(|state| state.routes.first().map(|flow| state.report(*flow)))
+            .collect();
+        sessions.sort_by_key(|report| report.tunnel_session);
+        flows.extend(sessions);
         self.health.publish(CaptureDiagnostics {
             totals: self.game_totals(),
             flows,
@@ -533,6 +652,7 @@ impl FlowTracker {
 
         let closing = segment.flags.fin || segment.flags.rst;
         let state = self.flows.entry(flow).or_insert_with(FlowState::new);
+        let first_payload = state.bytes == 0 && !segment.payload.is_empty();
         state.segments += 1;
         state.bytes += segment.payload.len() as u64;
         state.last_seen_ms = now_ms;
@@ -540,45 +660,127 @@ impl FlowTracker {
         if state.is_recordable() {
             state.recorded_bytes += self.recorder.write(&segment);
         }
+        if first_payload && looks_like_tls(&segment.payload) {
+            state.stop_decoding(FlowStatus::Tls);
+        } else if first_payload && is_tunnel_stream(&segment.payload) {
+            log::info!(
+                "capture: tunnel route {} -> :{}",
+                flow.source,
+                flow.destination.port()
+            );
+            state.stop_decoding(FlowStatus::Tunnel);
+        }
 
+        let mut republish = false;
+        if state.status == FlowStatus::Tunnel {
+            let events = self.tunnel.push(segment);
+            republish |= self.tunnel_events(events, now_ms);
+        } else if let Some(decoder) = state.decoder.as_mut() {
+            let decoded = decoder.push_s2c(segment);
+            republish |= self.flow_events(flow, decoded, now_ms);
+        }
+
+        if closing && let Some(state) = self.flows.remove(&flow) {
+            if state.is_reportable() {
+                log::info!("capture: flow closed: {}", state.describe(flow));
+            }
+            if state.was_game {
+                if state.status != FlowStatus::Tunnel {
+                    self.closed_game.add(&state.stream);
+                }
+                republish = true;
+            }
+        }
+        if republish {
+            self.publish();
+        }
+        if now_ms.saturating_sub(self.last_expire_ms) >= EXPIRE_INTERVAL_MS {
+            self.expire(now_ms);
+        }
+        if now_ms.saturating_sub(self.last_report_ms) >= REPORT_INTERVAL_MS {
+            self.report(now_ms);
+        }
+    }
+
+    /// Gives up the holes that waited long enough at capture time `now_ms`, on flows and
+    /// tunnel sessions that went quiet, and decodes what was held behind them.
+    fn expire(&mut self, now_ms: u64) {
+        self.last_expire_ms = now_ms;
+        let mut republish = false;
+        let flows: Vec<FlowKey> = self
+            .flows
+            .iter()
+            .filter(|(_, state)| state.decoder.is_some())
+            .map(|(flow, _)| *flow)
+            .collect();
+        for flow in flows {
+            let Some(decoder) = self
+                .flows
+                .get_mut(&flow)
+                .and_then(|state| state.decoder.as_mut())
+            else {
+                continue;
+            };
+            let decoded = decoder.expire(now_ms);
+            if decoded.as_ref().is_ok_and(Vec::is_empty) {
+                continue;
+            }
+            republish |= self.flow_events(flow, decoded, now_ms);
+        }
+        if !self.sessions.is_empty() {
+            let events = self.tunnel.expire(now_ms);
+            if !events.is_empty() {
+                republish |= self.tunnel_events(events, now_ms);
+            }
+        }
+        if republish {
+            self.publish();
+        }
+    }
+
+    /// Takes what the decoder of a direct flow made of its bytes. Returns whether the
+    /// published diagnostics are out of date.
+    fn flow_events(
+        &mut self,
+        flow: FlowKey,
+        decoded: Result<Vec<SessionEvent>, SessionError>,
+        now_ms: u64,
+    ) -> bool {
+        let Some(state) = self.flows.get_mut(&flow) else {
+            return false;
+        };
         let mut stop_decoding = None;
-        let mut decoded = Vec::new();
+        let mut records = Vec::new();
         let mut given_up = Vec::new();
         let losses_before = state.stream.last_loss_ms;
         let was_game = state.was_game;
-        if state.segments == 1 && looks_like_tls(&segment.payload) {
-            state.status = FlowStatus::Tls;
-            state.decoder = None;
-        }
-        if let Some(decoder) = state.decoder.as_mut() {
-            match decoder.push_s2c(segment) {
-                Ok(events) => {
-                    for event in events {
-                        match event {
-                            SessionEvent::Frame { frame, .. } => {
-                                state.count_frame(frame.opcode, frame.payload.len());
-                                decoded.extend(state.decode(&frame, now_ms));
-                            }
-                            SessionEvent::Gap {
-                                expected_sequence,
-                                received_sequence,
-                                ..
-                            } => given_up.push(received_sequence.wrapping_sub(expected_sequence)),
-                            SessionEvent::TlsRecord { .. } if state.frames == 0 => {
-                                stop_decoding = Some(FlowStatus::Tls);
-                            }
-                            SessionEvent::TlsRecord { .. } | SessionEvent::Closed { .. } => {}
+        match decoded {
+            Ok(events) => {
+                for event in events {
+                    match event {
+                        SessionEvent::Frame { frame, .. } => {
+                            state.count_frame(frame.opcode, frame.payload.len());
+                            records.extend(state.decode(&frame, now_ms));
                         }
+                        SessionEvent::Gap {
+                            expected_sequence,
+                            received_sequence,
+                            ..
+                        } => given_up.push(received_sequence.wrapping_sub(expected_sequence)),
+                        SessionEvent::TlsRecord { .. } if state.frames == 0 => {
+                            stop_decoding = Some(FlowStatus::Tls);
+                        }
+                        SessionEvent::TlsRecord { .. } | SessionEvent::Closed { .. } => {}
                     }
                 }
-                Err(error) => {
-                    if state.was_game {
-                        log::warn!("capture: game flow {} lost framing: {error}", flow.source);
-                    } else {
-                        log::debug!("capture: flow {} is not game framing: {error}", flow.source);
-                    }
-                    stop_decoding = Some(FlowStatus::Failed);
+            }
+            Err(error) => {
+                if state.was_game {
+                    log::warn!("capture: game flow {} lost framing: {error}", flow.source);
+                } else {
+                    log::debug!("capture: flow {} is not game framing: {error}", flow.source);
                 }
+                stop_decoding = Some(FlowStatus::Failed);
             }
         }
         state.read_stream(&flow);
@@ -593,15 +795,8 @@ impl FlowTracker {
             }
         }
         if let Some(status) = stop_decoding {
-            state.status = status;
-            state.decoder = None;
-            state.pending = Vec::new();
-        } else if state.status == FlowStatus::Unknown
-            && state.frames >= GAME_MIN_FRAMES
-            && state.known_frames > 0
-        {
-            state.status = FlowStatus::Game;
-            state.was_game = true;
+            state.stop_decoding(status);
+        } else if state.classify() {
             log::info!("capture: game flow candidate: {}", state.describe(flow));
         }
         let lost = state.was_game && state.stream.last_loss_ms != losses_before;
@@ -612,35 +807,121 @@ impl FlowTracker {
                 describe_losses(&state.stream)
             );
         }
-        let republish = lost || state.was_game != was_game;
         self.game_seen |= state.was_game;
         match state.status {
-            FlowStatus::Game => self.feed.apply(state.pending.drain(..).chain(decoded)),
-            FlowStatus::Unknown => state.pending.extend(decoded),
-            FlowStatus::Tls | FlowStatus::Failed => {}
+            FlowStatus::Game => self.feed.apply(state.pending.drain(..).chain(records)),
+            FlowStatus::Unknown => state.pending.extend(records),
+            FlowStatus::Tls | FlowStatus::Failed | FlowStatus::Tunnel => {}
+        }
+        lost || state.was_game != was_game
+    }
+
+    /// Takes what the tunnel decoder made of the routes' bytes, one meter stream per
+    /// session. Returns whether the published diagnostics are out of date.
+    fn tunnel_events(&mut self, events: Vec<TunnelEvent>, now_ms: u64) -> bool {
+        let mut records: BTreeMap<TunnelSessionId, Vec<(u64, CombatRecord)>> = BTreeMap::new();
+        let mut given_up = Vec::new();
+        for event in events {
+            match event {
+                TunnelEvent::Frame { session, frame } => {
+                    if !self.sessions.contains_key(&session) {
+                        log::info!("capture: tunnel session {session} opened");
+                        if self.sessions.len() >= MAX_FLOWS {
+                            self.sessions.retain(|_, state| {
+                                state.was_game
+                                    || now_ms.saturating_sub(state.last_seen_ms) < STALE_FLOW_MS
+                            });
+                        }
+                    }
+                    let state = self
+                        .sessions
+                        .entry(session)
+                        .or_insert_with(|| FlowState::tunnel_session(session));
+                    state.last_seen_ms = now_ms;
+                    state.changed = true;
+                    state.count_frame(frame.opcode, frame.payload.len());
+                    let decoded = state.decode(&frame, now_ms);
+                    records.entry(session).or_default().extend(decoded);
+                }
+                TunnelEvent::Gap {
+                    session,
+                    expected_sequence,
+                    received_sequence,
+                } => given_up.push((session, received_sequence.wrapping_sub(expected_sequence))),
+                TunnelEvent::Closed { .. } => {}
+            }
         }
 
-        let mut closed_game = false;
-        if closing && let Some(state) = self.flows.remove(&flow) {
-            if state.is_reportable() {
-                log::info!("capture: flow closed: {}", state.describe(flow));
+        let diagnostics = self.tunnel.diagnostics();
+        let mut republish = false;
+        for diagnostics in diagnostics.sessions {
+            let id = diagnostics.session;
+            let Some(state) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            let losses_before = state.stream.last_loss_ms;
+            let was_game = state.was_game;
+            state.stream = diagnostics.stats;
+            state.segments = diagnostics.stats.reassembly.segments;
+            state.bytes = diagnostics.stats.reassembly.bytes_in;
+            state.established = diagnostics.established;
+            state.resyncing = diagnostics.resyncing;
+            state.routes = diagnostics.flows;
+            for (_, messages) in given_up.iter().filter(|(session, _)| *session == id) {
+                if state.was_game {
+                    log::info!(
+                        "capture: tunnel session {id} gave up {messages} messages after waiting {GAP_TIMEOUT_MS} ms for them"
+                    );
+                } else {
+                    log::debug!("capture: tunnel session {id} gave up {messages} messages");
+                }
             }
-            if state.was_game {
-                self.closed_game.add(&state.stream);
-                closed_game = true;
+            if diagnostics.rejected && state.status == FlowStatus::Unknown {
+                log::debug!("capture: tunnel session {id} is not game framing");
+                state.stop_decoding(FlowStatus::Failed);
+            } else if state.classify() {
+                log::info!(
+                    "capture: game tunnel session candidate: {}",
+                    state.describe_as(&format!(
+                        "tunnel session {id} routes={}",
+                        state.routes.len()
+                    ))
+                );
+            }
+            let lost = state.was_game && state.stream.last_loss_ms != losses_before;
+            if lost {
+                log::info!(
+                    "capture: tunnel session {id} lost data: {}",
+                    describe_losses(&state.stream)
+                );
+            }
+            republish |= lost || state.was_game != was_game;
+            self.game_seen |= state.was_game;
+            let decoded = records.remove(&id).unwrap_or_default();
+            match state.status {
+                FlowStatus::Game => self.feed.apply(state.pending.drain(..).chain(decoded)),
+                FlowStatus::Unknown => state.pending.extend(decoded),
+                FlowStatus::Tls | FlowStatus::Failed | FlowStatus::Tunnel => {}
             }
         }
-        if republish || closed_game {
-            self.publish();
+        for route in diagnostics.flows {
+            let carries_game = route
+                .session
+                .and_then(|session| self.sessions.get(&session))
+                .is_some_and(|session| session.was_game);
+            if let Some(state) = self.flows.get_mut(&route.flow) {
+                republish |= carries_game && !state.was_game;
+                state.was_game |= carries_game;
+                state.tunnel_session = route.session;
+                state.stream.reassembly = route.reassembly;
+            }
         }
-        if now_ms.saturating_sub(self.last_report_ms) >= REPORT_INTERVAL_MS {
-            self.report(now_ms);
-        }
+        republish
     }
 
     fn report(&mut self, now_ms: u64) {
         self.last_report_ms = now_ms;
-        let mut counts = [0usize; 4];
+        let mut counts = [0usize; 5];
         for (flow, state) in &mut self.flows {
             counts[state.status as usize] += 1;
             if state.changed && state.is_reportable() {
@@ -648,12 +929,26 @@ impl FlowTracker {
             }
             state.changed = false;
         }
+        for (id, state) in &mut self.sessions {
+            if state.changed && state.is_reportable() {
+                log::info!(
+                    "capture: {}",
+                    state.describe_as(&format!(
+                        "tunnel session {id} routes={}",
+                        state.routes.len()
+                    ))
+                );
+            }
+            state.changed = false;
+        }
         log::debug!(
-            "capture: flows unknown={} game={} tls={} failed={} recording={}",
+            "capture: flows unknown={} game={} tls={} failed={} tunnel={} sessions={} recording={}",
             counts[FlowStatus::Unknown as usize],
             counts[FlowStatus::Game as usize],
             counts[FlowStatus::Tls as usize],
             counts[FlowStatus::Failed as usize],
+            counts[FlowStatus::Tunnel as usize],
+            self.sessions.len(),
             self.recorder.is_open()
         );
         if self.game_seen {
@@ -679,6 +974,17 @@ impl FlowTracker {
         for (flow, state) in &self.flows {
             if state.is_reportable() {
                 log::info!("capture: final: {}", state.describe(*flow));
+            }
+        }
+        for (id, state) in &self.sessions {
+            if state.is_reportable() {
+                log::info!(
+                    "capture: final: {}",
+                    state.describe_as(&format!(
+                        "tunnel session {id} routes={}",
+                        state.routes.len()
+                    ))
+                );
             }
         }
         log::info!(
@@ -882,6 +1188,36 @@ mod tests {
         frame([0x04, 0x38], &payload)
     }
 
+    const TUNNEL_SESSION: [u8; 16] = [7; 16];
+
+    // One data message of a tunnel route: header, then type, session, sequence and payload fields.
+    fn tunnel_message(sequence: u16, payload: &[u8]) -> Vec<u8> {
+        let mut body = vec![0x05, 0x01, 1, 9, 0x05, 0x03, 16];
+        body.extend(TUNNEL_SESSION);
+        body.extend([0x05, 0x22, 2]);
+        body.extend(sequence.to_le_bytes());
+        body.extend([0x09, 0x23]);
+        body.extend((payload.len() as u16).to_le_bytes());
+        body.extend(payload);
+        let mut bytes = vec![0x01];
+        bytes.extend((body.len() as u16).to_le_bytes());
+        bytes.push(0);
+        bytes.extend(body);
+        bytes
+    }
+
+    fn hits_received(events: &mpsc::Receiver<FeedMessage>) -> Vec<u64> {
+        events
+            .try_iter()
+            .filter_map(|message| match message {
+                FeedMessage::Hits(hits) => Some(hits),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|hit| hit.event.map(|event| event.damage))
+            .collect()
+    }
+
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("neha-live-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -934,9 +1270,7 @@ mod tests {
                     received.extend(hits.into_iter().filter_map(|hit| hit.event));
                 }
                 FeedMessage::LocalPlayer(name) => local_player = Some(name),
-                FeedMessage::BossHealth { .. }
-                | FeedMessage::BossDespawn { .. }
-                | FeedMessage::HealsLeftOut(_) => {}
+                _ => {}
             }
         }
         assert_eq!(local_player.as_deref(), Some("Neha"));
@@ -1158,5 +1492,94 @@ mod tests {
         assert!(state.recorded_bytes < UNCLASSIFIED_RECORD_BYTES + 32 * 1024);
         tracker.finish();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tunnel_routes_feed_the_meter_as_one_session() {
+        let (mut tracker, events) = tracker_with_events(scratch_dir("tunnel"), false);
+        let mut first = Stream::new("198.51.100.4:20001");
+        let mut second = Stream::new("198.51.100.5:20002");
+        for sequence in 0..8u16 {
+            let message = tunnel_message(sequence, &hit(90, 100, 10 + sequence as u8));
+            tracker.push(first.segment(message.clone()));
+            tracker.push(second.segment(message));
+        }
+
+        assert_eq!(tracker.flows[&first.flow].status, FlowStatus::Tunnel);
+        assert_eq!(tracker.flows[&second.flow].status, FlowStatus::Tunnel);
+        let session = &tracker.sessions[&TunnelSessionId(TUNNEL_SESSION)];
+        assert_eq!(session.status, FlowStatus::Game);
+        assert_eq!(
+            session.frames, 8,
+            "a message both routes carry is one frame"
+        );
+        assert_eq!(hits_received(&events), (10..18).collect::<Vec<u64>>());
+
+        let diagnostics = tracker.health.diagnostics();
+        let sessions: Vec<&FlowReport> = diagnostics
+            .flows
+            .iter()
+            .filter(|report| report.routes > 0)
+            .collect();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].status, FlowStatus::Game);
+        assert_eq!(sessions[0].routes, 2);
+        assert_eq!(
+            sessions[0].tunnel_session,
+            Some(TunnelSessionId(TUNNEL_SESSION))
+        );
+        let routes = diagnostics
+            .flows
+            .iter()
+            .filter(|report| report.status == FlowStatus::Tunnel)
+            .count();
+        assert_eq!(routes, 2);
+    }
+
+    #[test]
+    fn hole_on_a_quiet_game_flow_is_given_up_by_the_timer() {
+        let (mut tracker, events) = tracker_with_events(scratch_dir("expire"), false);
+        let mut stream = game_stream(&mut tracker);
+        let _ = hits_received(&events);
+        stream.sequence = stream.sequence.wrapping_add(100);
+        tracker.push(stream.segment(hit(90, 100, 60)));
+        assert!(hits_received(&events).is_empty(), "held behind the hole");
+
+        tracker.expire(stream.timestamp_ms + GAP_TIMEOUT_MS);
+
+        assert_eq!(tracker.flows[&stream.flow].stream.reassembly.gaps, 1);
+        assert_eq!(tracker.health.totals().gaps, 1);
+        assert_eq!(
+            tracker.health.totals().last_loss_ms,
+            Some(stream.timestamp_ms + GAP_TIMEOUT_MS)
+        );
+        tracker.push(stream.segment(hit(90, 100, 70)));
+        assert_eq!(
+            hits_received(&events),
+            [60, 70],
+            "framing resumes after the hole"
+        );
+    }
+
+    #[test]
+    fn hole_in_a_quiet_tunnel_session_is_given_up_by_the_timer() {
+        let (mut tracker, events) = tracker_with_events(scratch_dir("tunnel-expire"), false);
+        let mut route = Stream::new("198.51.100.4:20001");
+        for sequence in 0..8u16 {
+            tracker.push(route.segment(tunnel_message(sequence, &hit(90, 100, 10))));
+        }
+        let _ = hits_received(&events);
+        tracker.push(route.segment(tunnel_message(9, &hit(90, 100, 60))));
+        assert!(
+            hits_received(&events).is_empty(),
+            "held behind the missing message"
+        );
+
+        tracker.expire(route.timestamp_ms + GAP_TIMEOUT_MS);
+
+        let session = &tracker.sessions[&TunnelSessionId(TUNNEL_SESSION)];
+        assert_eq!(session.stream.reassembly.gaps, 1);
+        assert_eq!(tracker.health.totals().gaps, 1);
+        assert!(tracker.health.totals().last_loss_ms.is_some());
     }
 }
