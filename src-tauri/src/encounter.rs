@@ -1116,4 +1116,195 @@ mod tests {
         assert_eq!(feed(&mut encounter, 2_099, 7), Observed::Running);
         assert_eq!(feed(&mut encounter, 2_599, 7), Observed::Fresh);
     }
+
+    fn auldor_at(hp: u64) -> Boss {
+        Boss {
+            hp,
+            ..boss(AULDOR, "Divine Auldor")
+        }
+    }
+
+    fn gauge(left: u32, broken: bool) -> StaggerGauge {
+        StaggerGauge {
+            left,
+            max: 1_800,
+            locked: false,
+            broken,
+        }
+    }
+
+    #[test]
+    fn combat_flag_opens_the_boss_fight_before_the_first_hit() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+
+        let opened = encounter.combat(&auldor_at(1_000), true, 2_000);
+        assert_eq!(opened, Some(Observed::Fresh));
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 0);
+        assert_eq!(
+            feed_boss(&mut encounter, 2_150, 300, AULDOR),
+            Observed::Running
+        );
+        assert_eq!(
+            encounter.combat(&auldor_at(990), true, 2_200),
+            Some(Observed::Running),
+            "the flag again on the running fight changes nothing"
+        );
+    }
+
+    #[test]
+    fn boss_leaving_combat_alive_is_a_try_and_the_next_pull_a_fresh_fight() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.combat(&auldor_at(1_000), true, 1_000);
+        feed_boss(&mut encounter, 1_100, 300, AULDOR);
+        encounter.health(AULDOR, 700, 1_100);
+
+        assert!(encounter.combat(&auldor_at(700), false, 5_000).is_some());
+        assert!(encounter.ended());
+        assert!(!encounter.cleared());
+        assert_eq!(
+            encounter.combat(&auldor_at(1_000), true, 9_000),
+            Some(Observed::Fresh)
+        );
+        assert!(!encounter.ended());
+    }
+
+    #[test]
+    fn boss_leaving_combat_at_zero_health_is_a_kill() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+
+        assert!(encounter.combat(&auldor_at(0), false, 2_000).is_some());
+        assert!(encounter.cleared());
+        assert_eq!(encounter.combat(&auldor_at(0), false, 2_050), None);
+    }
+
+    #[test]
+    fn other_boss_leaving_combat_does_not_end_the_fight() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+
+        assert_eq!(encounter.combat(&boss(RAUR, "Raur"), false, 2_000), None);
+        assert!(!encounter.ended());
+    }
+
+    #[test]
+    fn change_of_map_ends_a_boss_fight_as_a_try() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        assert!(
+            !encounter.change_map(600_013, None),
+            "the first map ends nothing"
+        );
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+
+        assert!(!encounter.change_map(600_013, None), "the same map again");
+        assert!(!encounter.ended());
+        assert!(encounter.change_map(1, Some("Tutorial Map".to_owned())));
+        assert!(encounter.ended());
+        assert!(!encounter.cleared());
+        assert_eq!(
+            encounter.map(),
+            Some(&MapView {
+                id: 1,
+                name: Some("Tutorial Map".to_owned())
+            })
+        );
+    }
+
+    #[test]
+    fn change_of_map_ends_a_common_encounter() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.change_map(600_013, None);
+        feed(&mut encounter, 1_000, 100);
+
+        assert!(encounter.change_map(1, None));
+        assert!(encounter.ended());
+    }
+
+    #[test]
+    fn wipe_ends_a_boss_fight_at_once_as_a_try() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+        assert!(!encounter.wipe(), "no boss, nothing to wipe on");
+
+        feed_boss(&mut encounter, 2_000, 300, AULDOR);
+        assert!(encounter.wipe());
+        assert!(encounter.ended());
+        assert!(!encounter.cleared());
+        assert!(!encounter.wipe());
+    }
+
+    #[test]
+    fn wipe_on_a_training_dummy_changes_nothing() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.observe(1_000, Some(&scarecrow()));
+        encounter.apply(boss_hit(1_000, 500));
+
+        assert!(!encounter.wipe());
+        assert!(!encounter.ended());
+    }
+
+    #[test]
+    fn deaths_count_in_the_running_encounter_and_dead_since_follows_its_clock() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+        encounter.death(1, 4_000);
+
+        let state = encounter.player_state(1, Some(1_000));
+        assert_eq!((state.deaths, state.dead_since_ms), (1, Some(3_000)));
+        assert!(encounter.revive(1));
+        assert_eq!(encounter.player_state(1, Some(1_000)).dead_since_ms, None);
+        encounter.death(1, 6_000);
+        assert_eq!(encounter.player_state(1, Some(1_000)).deaths, 2);
+
+        encounter.health(AULDOR, 0, 7_000);
+        encounter.revive(1);
+        encounter.death(1, 8_000);
+        let after = encounter.player_state(1, Some(1_000));
+        assert_eq!(after.deaths, 2, "a death after the kill is not the fight's");
+        assert!(after.dead_since_ms.is_some());
+    }
+
+    #[test]
+    fn dead_state_outlives_the_encounter_and_deaths_do_not() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+        encounter.death(1, 2_000);
+        encounter.health(AULDOR, 0, 3_000);
+
+        feed_boss(&mut encounter, 70_000, 100, RAUR);
+        let state = encounter.player_state(1, Some(70_000));
+        assert_eq!(state.deaths, 0);
+        assert_eq!(state.dead_since_ms, Some(0));
+    }
+
+    #[test]
+    fn stagger_is_credited_per_player_and_moves_the_boss_gauge() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+
+        assert!(encounter.stagger(AULDOR, gauge(1_790, false), 10, Some(1)));
+        assert!(encounter.stagger(AULDOR, gauge(1_780, false), 10, None));
+        assert!(encounter.stagger(AULDOR, gauge(0, true), 1_780, Some(1)));
+        assert!(!encounter.stagger(RAUR, gauge(100, false), 5, Some(1)));
+
+        assert_eq!(encounter.player_state(1, None).stagger, 1_790);
+        assert_eq!(encounter.stagger_unattributed, 10);
+        assert_eq!(
+            encounter.boss().and_then(|boss| boss.stagger),
+            Some(gauge(0, true))
+        );
+    }
+
+    #[test]
+    fn combat_power_is_kept_across_encounters() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.set_combat_power(1, 257_757);
+        feed(&mut encounter, 1_000, 100);
+        encounter.reset();
+
+        assert_eq!(encounter.player_state(1, None).combat_power, Some(257_757));
+        assert_eq!(encounter.player_state(2, None).combat_power, None);
+    }
 }

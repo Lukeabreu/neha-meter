@@ -1415,6 +1415,12 @@ mod tests {
             let snapshot = encounter.snapshot(now);
             let (time_to_kill, enrage) = encounter.outlook(&snapshot, now);
             let skills = || snapshot.players.iter().flat_map(|player| &player.skills);
+            let players = || {
+                snapshot
+                    .players
+                    .iter()
+                    .map(|player| encounter.player_state(player.player.id, snapshot.started_at_ms))
+            };
             let checks = [
                 ("time to kill", time_to_kill.is_some()),
                 (
@@ -1439,7 +1445,45 @@ mod tests {
                     "tick",
                     skills().any(|skill| skill.skill.id == 105 && skill.uses > 0),
                 ),
+                (
+                    "death",
+                    players().any(|state| state.deaths > 0 && state.dead_since_ms.is_some()),
+                ),
+                (
+                    "revive",
+                    players().any(|state| state.deaths > 0 && state.dead_since_ms.is_none()),
+                ),
+                (
+                    "stagger per player",
+                    players().any(|state| state.stagger > 0),
+                ),
+                (
+                    "stagger broken",
+                    encounter
+                        .boss()
+                        .and_then(|boss| boss.stagger)
+                        .is_some_and(|gauge| gauge.broken),
+                ),
+                (
+                    "stagger locked",
+                    encounter
+                        .boss()
+                        .and_then(|boss| boss.stagger)
+                        .is_some_and(|gauge| gauge.locked),
+                ),
+                (
+                    "map name",
+                    encounter.map().is_some_and(|map| map.name.is_some()),
+                ),
+                (
+                    "combat power",
+                    players().all(|state| state.combat_power.is_some()),
+                ),
             ];
+            assert!(
+                !encounter.ended() || encounter.cleared(),
+                "every demo fight is a kill"
+            );
             seen.extend(
                 checks
                     .into_iter()
@@ -1448,7 +1492,7 @@ mod tests {
             );
         }
 
-        assert_eq!(seen.len(), 8, "only seen: {seen:?}");
+        assert_eq!(seen.len(), 15, "only seen: {seen:?}");
     }
 
     #[test]
@@ -1523,5 +1567,82 @@ mod tests {
         assert_eq!(cleared.snapshot.status, MeterStatus::Idle);
         assert_eq!(cleared.boss.as_ref().map(|boss| boss.id), Some(AULDOR));
         assert!(!cleared.ended);
+    }
+
+    #[test]
+    fn boss_combat_flag_opens_the_fight_and_a_wipe_closes_it_as_a_try() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                hit(1_000, 50),
+                combat::FeedMessage::BossCombat {
+                    timestamp_ms: 2_000,
+                    boss: boss(AULDOR),
+                    in_combat: true,
+                },
+                boss_hit(2_100, 100, AULDOR),
+                combat::FeedMessage::Death {
+                    timestamp_ms: 2_500,
+                    id: 1,
+                },
+                combat::FeedMessage::Wipe {
+                    timestamp_ms: 2_500,
+                },
+            ],
+        );
+
+        let last = updates.last().unwrap();
+        assert!(last.ended);
+        assert!(!last.cleared);
+        assert_eq!(last.snapshot.total_damage, 100);
+        let player = &last.snapshot.players[0];
+        assert_eq!((player.deaths, player.dead), (1, true));
+        assert_eq!(player.dead_since_ms, Some(400));
+    }
+
+    #[test]
+    fn update_carries_the_map_the_stagger_and_the_player_state_in_the_contract_shape() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                combat::FeedMessage::Map {
+                    timestamp_ms: 500,
+                    id: 600_013,
+                },
+                boss_hit(1_000, 100, AULDOR),
+                combat::FeedMessage::Stagger {
+                    timestamp_ms: 1_000,
+                    id: AULDOR,
+                    gauge: StaggerGauge {
+                        left: 1_790,
+                        max: 1_800,
+                        locked: false,
+                        broken: false,
+                    },
+                    drop: 10,
+                    by: Some(1),
+                },
+            ],
+        );
+
+        let json = serde_json::to_value(updates.last().unwrap()).unwrap();
+        assert_eq!(
+            json["map"],
+            serde_json::json!({ "id": 600_013, "name": null })
+        );
+        assert_eq!(
+            json["boss"]["stagger"],
+            serde_json::json!({ "left": 1_790, "max": 1_800, "locked": false, "broken": false })
+        );
+        let player = &json["players"][0];
+        assert_eq!(player["stagger"], 10);
+        assert_eq!(player["deaths"], 0);
+        assert_eq!(player["dead"], false);
+        assert_eq!(player["dead_since_ms"], serde_json::Value::Null);
+        assert_eq!(player["combat_power"], serde_json::Value::Null);
+        assert_eq!(player["damage"], 100);
+        assert!(json.get("total_damage").is_some());
     }
 }

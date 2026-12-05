@@ -762,7 +762,9 @@ fn class_of_skill(raw_skill_id: u32) -> Option<Class> {
 
 #[cfg(test)]
 mod tests {
-    use neha_protocol::{DespawnRecord, HealthRecord, PartyMember, PartyRecord, SpawnRecord};
+    use neha_protocol::{
+        DespawnRecord, HealthRecord, MapRecord, PartyMember, PartyRecord, SpawnRecord,
+    };
 
     use super::*;
     use crate::encounter::Boss;
@@ -902,6 +904,16 @@ mod tests {
                 .unwrap_or_default()
                 .iter()
                 .map(|event| event.source.id)
+                .collect()
+        }
+
+        /// Everything but hits and heals, in order.
+        fn others(&self) -> Vec<FeedMessage> {
+            self.0
+                .try_iter()
+                .filter(|message| {
+                    !matches!(message, FeedMessage::Hits(_) | FeedMessage::HealsLeftOut(_))
+                })
                 .collect()
         }
 
@@ -1607,5 +1619,338 @@ mod tests {
         feed.apply([hit(10, 301, 9_001, 100)]);
         feed.apply([hit(11, 301, 9_001, 100)]);
         assert!(feed.sink.is_none());
+    }
+
+    fn battle(timestamp_ms: u64, actor_id: u32, in_combat: bool) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::Battle(BattleRecord {
+                actor_id,
+                in_combat,
+                timer_ends_at_ms: None,
+            }),
+        )
+    }
+
+    fn party_health(timestamp_ms: u64, actor_id: u32, hp: u32) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::PartyHealth(PartyHealthRecord {
+                actor_id,
+                hp,
+                max_hp: 30_000,
+            }),
+        )
+    }
+
+    fn health_at(timestamp_ms: u64, actor_id: u32, hp: u32) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::Health(HealthRecord { actor_id, hp }),
+        )
+    }
+
+    fn died(timestamp_ms: u64, target_id: u32) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::BuffEnd(BuffEndRecord {
+                target_id,
+                instance: 3,
+                reason: BUFF_END_DIED,
+                remover_id: None,
+                remover_skill_id: None,
+            }),
+        )
+    }
+
+    fn gauge(timestamp_ms: u64, actor_id: u32, left: u32) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::Stagger(StaggerRecord::Gauge {
+                actor_id,
+                left,
+                max: 1_800,
+                locked: false,
+            }),
+        )
+    }
+
+    fn deaths(messages: &[FeedMessage]) -> Vec<(u64, bool)> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                FeedMessage::Death { id, .. } => Some((*id, true)),
+                FeedMessage::Revive { id, .. } => Some((*id, false)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn staggers(messages: &[FeedMessage]) -> Vec<(u64, Option<u64>)> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                FeedMessage::Stagger { drop, by, .. } => Some((*drop, *by)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_a_boss_flag_is_sent_and_a_dead_boss_entering_combat_is_ignored() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            battle(2, 300, true),
+            battle(3, AULDOR, true),
+            health(AULDOR, 0),
+            battle(16, AULDOR, false),
+            battle(17, AULDOR, true),
+        ]);
+
+        let flags: Vec<(u64, bool, u64)> = events
+            .others()
+            .into_iter()
+            .filter_map(|message| match message {
+                FeedMessage::BossCombat {
+                    boss, in_combat, ..
+                } => Some((boss.id, in_combat, boss.hp)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                (u64::from(AULDOR), true, 1_000),
+                (u64::from(AULDOR), false, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn training_dummy_flags_are_not_sent() {
+        let (mut feed, events) = feed();
+        feed.apply([spawn(500, SCARECROW_CODE, false), battle(2, 500, true)]);
+        assert!(events.others().is_empty());
+    }
+
+    #[test]
+    fn map_is_sent_only_when_it_changes() {
+        let (mut feed, events) = feed();
+        let map = |timestamp_ms, map_id| (timestamp_ms, CombatRecord::Map(MapRecord { map_id }));
+        feed.apply([map(1, 600_013), map(2, 600_013), map(3, 1)]);
+
+        let maps: Vec<u32> = events
+            .others()
+            .into_iter()
+            .filter_map(|message| match message {
+                FeedMessage::Map { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(maps, [600_013, 1]);
+    }
+
+    #[test]
+    fn one_death_is_one_death_whichever_frame_tells_it() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            party_health(10, 301, 20_000),
+            party_health(10, 302, 20_000),
+            // The local player: its own health, then the effects its death ends.
+            health_at(100, 300, 0),
+            died(150, 300),
+            // A member: its effects first, its party health half a second behind.
+            died(200, 301),
+            party_health(300, 301, 15_000),
+            party_health(800, 301, 0),
+            health_at(3_000, 300, 9_000),
+            health_at(3_400, 301, 26_000),
+            party_health(3_700, 301, 26_000),
+        ]);
+
+        assert_eq!(
+            deaths(&events.others()),
+            [(300, true), (301, true), (300, false), (301, false)]
+        );
+    }
+
+    #[test]
+    fn member_out_of_sight_dies_and_comes_back_by_its_party_health() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            party_health(10, 302, 20_000),
+            party_health(1_000, 302, 0),
+            party_health(5_000, 302, 12_000),
+        ]);
+
+        assert_eq!(deaths(&events.others()), [(302, true), (302, false)]);
+    }
+
+    #[test]
+    fn effect_ending_by_death_on_a_monster_is_not_a_death() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            died(100, AULDOR),
+            died(100, 9_001),
+        ]);
+
+        assert!(deaths(&events.others()).is_empty());
+    }
+
+    #[test]
+    fn wipe_when_the_local_player_and_every_member_are_dead() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            party_health(10, 301, 20_000),
+            party_health(10, 302, 20_000),
+            died(100, 301),
+            health_at(200, 300, 0),
+        ]);
+        let wiped = |messages: &[FeedMessage]| {
+            messages
+                .iter()
+                .any(|message| matches!(message, FeedMessage::Wipe { .. }))
+        };
+        assert!(!wiped(&events.others()), "Mira is still up");
+
+        feed.apply([died(300, 302)]);
+        assert!(wiped(&events.others()));
+    }
+
+    #[test]
+    fn member_who_left_the_party_does_not_hold_off_a_wipe() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael", "Mira"]),
+            party_health(10, 301, 20_000),
+            party_health(10, 302, 20_000),
+            roster(&["Neha", "Kael"]),
+            died(100, 301),
+            health_at(200, 300, 0),
+        ]);
+
+        assert!(
+            events
+                .others()
+                .iter()
+                .any(|message| matches!(message, FeedMessage::Wipe { .. }))
+        );
+    }
+
+    #[test]
+    fn solo_player_dying_is_a_wipe() {
+        let (mut feed, events) = feed();
+        feed.apply([identity(300, "Neha", 26, true), health_at(100, 300, 0)]);
+
+        assert!(
+            events
+                .others()
+                .iter()
+                .any(|message| matches!(message, FeedMessage::Wipe { .. }))
+        );
+    }
+
+    #[test]
+    fn stagger_drop_goes_to_the_only_actor_that_hit_in_that_instant() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            hit(20, 300, AULDOR, 100),
+            hit(20, 300, AULDOR, 100),
+            gauge(20, AULDOR, 1_790),
+            gauge(20, AULDOR, 1_780),
+            gauge(30, AULDOR, 1_770),
+        ]);
+
+        assert_eq!(
+            staggers(&events.others()),
+            [(10, Some(300)), (10, Some(300)), (10, None)],
+            "a drop with no hit in its instant has no cause"
+        );
+    }
+
+    #[test]
+    fn stagger_drop_of_several_actors_goes_by_the_size_a_skill_is_known_to_take() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        let with_skill = |timestamp_ms, actor_id, raw_skill_id| {
+            let (_, CombatRecord::Damage(damage)) = hit(timestamp_ms, actor_id, AULDOR, 100) else {
+                unreachable!()
+            };
+            (
+                timestamp_ms,
+                CombatRecord::Damage(DamageRecord {
+                    raw_skill_id,
+                    ..damage
+                }),
+            )
+        };
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            with_skill(20, 301, 11_020_345),
+            gauge(20, AULDOR, 1_785),
+            with_skill(30, 302, 14_010_000),
+            gauge(30, AULDOR, 1_780),
+            with_skill(40, 301, 11_020_345),
+            with_skill(40, 302, 14_010_000),
+            gauge(40, AULDOR, 1_775),
+            gauge(40, AULDOR, 1_760),
+            with_skill(50, 301, 11_000_001),
+            with_skill(50, 302, 14_000_001),
+            gauge(50, AULDOR, 1_750),
+        ]);
+
+        assert_eq!(
+            staggers(&events.others()),
+            [
+                (15, Some(301)),
+                (5, Some(302)),
+                (5, Some(302)),
+                (15, Some(301)),
+                (10, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn broken_gauge_drops_what_was_left_and_shows_the_stagger() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            gauge(20, AULDOR, 30),
+            hit(30, 300, AULDOR, 100),
+            (
+                30,
+                CombatRecord::Stagger(StaggerRecord::Broken { actor_id: AULDOR }),
+            ),
+        ]);
+
+        let last = events.others().into_iter().last();
+        let Some(FeedMessage::Stagger {
+            gauge, drop, by, ..
+        }) = last
+        else {
+            panic!("no stagger message: {last:?}");
+        };
+        assert_eq!((drop, by), (30, Some(300)));
+        assert_eq!(
+            gauge,
+            StaggerGauge {
+                left: 0,
+                max: 1_800,
+                locked: false,
+                broken: true
+            }
+        );
     }
 }
