@@ -2976,4 +2976,79 @@ mod tests {
             }
         }
     }
+
+    const AULDOR_CODE: u32 = 2_320_218;
+    const MINION_CODE: u32 = 2_400_034;
+    const AULDOR_ACTOR: u32 = 700;
+    const MINION: u32 = 701;
+    const OTHER_MINION: u32 = 702;
+    const NEVER_SPAWNED: u32 = 703;
+    const NAMELESS_PLAYER: u32 = 704;
+
+    fn spawned(actor_id: u32, npc_code: u32, boss: bool) -> (u64, CombatRecord) {
+        let (timestamp_ms, CombatRecord::Spawn(spawn)) = dummy_spawn(actor_id) else {
+            unreachable!()
+        };
+        let spawn = SpawnRecord {
+            npc_code,
+            boss,
+            ..spawn
+        };
+        (timestamp_ms, CombatRecord::Spawn(spawn))
+    }
+
+    /// The same record with a skill no class has, as a monster uses.
+    fn of_a_monster((timestamp_ms, record): (u64, CombatRecord)) -> (u64, CombatRecord) {
+        let CombatRecord::Damage(record) = record else {
+            unreachable!()
+        };
+        let record = DamageRecord {
+            skill_id: 1_200_345,
+            raw_skill_id: 1_200_345,
+            ..record
+        };
+        (timestamp_ms, CombatRecord::Damage(record))
+    }
+
+    #[test]
+    fn boss_and_monsters_get_no_row_whatever_they_do_and_a_nameless_player_keeps_its_own() {
+        let state = state(EncounterOrigin::Live, NEVER);
+        let updates = decoded(
+            &state,
+            true,
+            vec![
+                identity(NEHA, "Neha", true),
+                identity(KAEL, "Kael", false),
+                spawned(AULDOR_ACTOR, AULDOR_CODE, true),
+                spawned(MINION, MINION_CODE, false),
+                spawned(OTHER_MINION, MINION_CODE, false),
+                damage(1_000, NEHA, AULDOR_ACTOR, 400),
+                damage(1_100, KAEL, AULDOR_ACTOR, 300),
+                of_a_monster(damage(1_200, AULDOR_ACTOR, AULDOR_ACTOR, 5_000)),
+                of_a_monster(damage(1_300, MINION, OTHER_MINION, 700)),
+                of_a_monster(damage(1_400, AULDOR_ACTOR, MINION, 900)),
+                of_a_monster(avoided(1_500, MINION, OTHER_MINION)),
+                of_a_monster(damage(1_600, NEVER_SPAWNED, MINION, 250)),
+                damage(1_700, MINION, OTHER_MINION, 60),
+                damage(1_800, NAMELESS_PLAYER, AULDOR_ACTOR, 50),
+                damage(2_000, NEHA, AULDOR_ACTOR, 100),
+            ],
+        );
+
+        let shown = serde_json::to_value(updates.last().unwrap()).unwrap();
+        let rows: Vec<(&str, u64)> = shown["players"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["player"]["name"].as_str().unwrap(),
+                    row["damage"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(rows, [("Neha", 500), ("Kael", 300), ("#704", 50)]);
+        assert_eq!(shown["boss"]["name"], "Divine Auldor");
+        assert_eq!(shown["total_damage"], 850);
+    }
 }

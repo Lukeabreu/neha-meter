@@ -250,7 +250,8 @@ pub struct Filter {
     pub difficulty: Option<String>,
     pub sort: Option<String>,
     pub order: Option<String>,
-    /// Only fights whose boss has a difficulty, unless dummy runs are asked for.
+    /// Every fight but the dummy runs, unless those are asked for. A boss is listed whether
+    /// or not a difficulty is known for it.
     pub raids_only: Option<bool>,
     pub local_player: Option<String>,
     pub boss_only_damage: Option<bool>,
@@ -387,7 +388,7 @@ impl Store {
             }
         }
         if on(filter.raids_only) && !on(filter.dummy) {
-            wheres.push("difficulty IS NOT NULL AND difficulty != ''".to_owned());
+            wheres.push("dummy = 0".to_owned());
         }
         for (wanted, column) in [
             (text(&filter.difficulty), "difficulty"),
@@ -966,7 +967,11 @@ pub(crate) mod tests {
             raids_only: on(),
             ..Filter::default()
         };
-        assert_eq!(only(raids_only), [4, 3, 2, 1]);
+        assert_eq!(
+            only(raids_only),
+            [5, 4, 3, 2, 1],
+            "a boss without a difficulty stays, a dummy run goes"
+        );
         let local_player = Filter {
             local_player: Some("Mira".to_owned()),
             ..Filter::default()
@@ -990,7 +995,7 @@ pub(crate) mod tests {
             "localPlayer": "Neha",
         }))
         .unwrap();
-        assert_eq!(only(from_the_window), [2, 1]);
+        assert_eq!(only(from_the_window), [2, 5, 1]);
     }
 
     #[test]
