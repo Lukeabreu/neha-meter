@@ -2,7 +2,7 @@
 //! frames seen so far.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -20,6 +20,8 @@ use crate::encounter::{Boss, Hit};
 const UNKNOWN_CLASS: &str = "Unknown";
 // The wire codes of some training dummies have no entry in the NPC table.
 const DUMMY_NAME: &str = "Training Scarecrow";
+// Records held while the local player is unknown; a few seconds of a crowded area fit.
+const HELD_LIMIT: usize = 50_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Actor {
@@ -59,6 +61,10 @@ pub struct CombatFeed {
     // characters of the same name apart.
     party: HashSet<String>,
     bosses: HashMap<u32, Boss>,
+    // Until the local player is known nobody can be told apart from a stranger, so
+    // nothing is decided: the records wait and are replayed in order once it is known.
+    held: VecDeque<(u64, CombatRecord)>,
+    held_dropped: u64,
     healed: u64,
     show_others: Arc<AtomicBool>,
     sink: Option<mpsc::Sender<FeedMessage>>,
@@ -72,6 +78,8 @@ impl CombatFeed {
             local: None,
             party: HashSet::new(),
             bosses: HashMap::new(),
+            held: VecDeque::new(),
+            held_dropped: 0,
             healed: 0,
             show_others,
             sink: Some(sink),
@@ -79,17 +87,45 @@ impl CombatFeed {
     }
 
     pub fn apply(&mut self, records: impl IntoIterator<Item = (u64, CombatRecord)>) {
+        let mut ready = Vec::new();
+        for (timestamp_ms, record) in records {
+            if self.local.is_none() {
+                let Some(local) = local_actor(&record) else {
+                    self.hold(timestamp_ms, record);
+                    continue;
+                };
+                log::info!(
+                    "combat: local actor={local} known, held records replayed={} dropped={}",
+                    self.held.len(),
+                    self.held_dropped
+                );
+                self.local = Some(local);
+                ready.extend(std::mem::take(&mut self.held));
+            }
+            ready.push((timestamp_ms, record));
+        }
+        self.decide(ready);
+    }
+
+    fn hold(&mut self, timestamp_ms: u64, record: CombatRecord) {
+        if self.held.is_empty() && self.held_dropped == 0 {
+            log::info!("combat: holding records until the local player is known");
+        }
+        if self.held.len() == HELD_LIMIT {
+            self.held.pop_front();
+            self.held_dropped += 1;
+        }
+        self.held.push_back((timestamp_ms, record));
+    }
+
+    fn decide(&mut self, records: Vec<(u64, CombatRecord)>) {
         let mut hits = Vec::new();
         for (timestamp_ms, record) in records {
             match record {
                 CombatRecord::Identity(identity) => self.identify(identity),
-                // An identity frame names the same actor and more, so it is never overruled.
-                CombatRecord::LocalActor(actor_id) => {
-                    if self.local.is_none() {
-                        log::info!("combat: local actor={actor_id} from its stats frame");
-                        self.local = Some(actor_id);
-                    }
-                }
+                // Taken by `apply` before anything is decided; an identity frame names the
+                // same actor and more, so it is never overruled.
+                CombatRecord::LocalActor(_) => {}
                 CombatRecord::Damage(damage) => {
                     let hit = self.hit(timestamp_ms, &damage);
                     log::debug!(
@@ -320,9 +356,7 @@ impl CombatFeed {
     }
 
     fn counts(&self, actor_id: u32, actor: Option<&Actor>) -> bool {
-        // Until the local player is known nobody can be told apart from a stranger
-        // hitting the same target.
-        self.local.is_none_or(|local| local == actor_id)
+        self.local == Some(actor_id)
             || actor.is_some_and(|actor| self.party.contains(&actor.name))
             || self.show_others.load(Ordering::Relaxed)
     }
@@ -372,6 +406,14 @@ impl CombatFeed {
             cast_id: damage.cast_id,
             over_time: damage.over_time,
         })
+    }
+}
+
+fn local_actor(record: &CombatRecord) -> Option<u32> {
+    match record {
+        CombatRecord::LocalActor(actor_id) => Some(*actor_id),
+        CombatRecord::Identity(identity) if identity.local => Some(identity.actor_id),
+        _ => None,
     }
 }
 
@@ -488,6 +530,7 @@ mod tests {
             .collect()
     }
 
+    const LOCAL: u32 = 1;
     const AULDOR: u32 = 17_953;
     const AULDOR_CODE: u32 = 2_320_218;
     const RAUR_CODE: u32 = 2_320_206;
@@ -594,6 +637,14 @@ mod tests {
         feed_showing_others(false)
     }
 
+    /// A feed past the wait for the local player that counts every actor, for tests that
+    /// are not about who is counted.
+    fn feed_counting_everyone() -> (CombatFeed, Received) {
+        let (mut feed, received) = feed_showing_others(true);
+        feed.apply([(0, CombatRecord::LocalActor(LOCAL))]);
+        (feed, received)
+    }
+
     fn feed_showing_others(show_others: bool) -> (CombatFeed, Received) {
         let (sink, messages) = mpsc::channel();
         let feed = CombatFeed::new(sink, Arc::new(AtomicBool::new(show_others)));
@@ -634,7 +685,7 @@ mod tests {
 
     #[test]
     fn hit_carries_its_cast_its_tick_flag_and_whether_it_was_bound_to_crit() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         let (_, guaranteed) = skill_hit(300, 11_170_040);
         let (_, CombatRecord::Damage(tick)) = skill_hit(300, 11_020_345) else {
             unreachable!()
@@ -662,7 +713,7 @@ mod tests {
 
     #[test]
     fn skill_is_named_from_the_raw_id_and_falls_back_to_the_number() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         let with_skill = |skill_id, raw_skill_id| {
             let (timestamp_ms, record) = hit(10, 301, 9_001, 100);
             let CombatRecord::Damage(damage) = record else {
@@ -701,7 +752,7 @@ mod tests {
 
     #[test]
     fn unknown_actor_is_dropped_only_when_it_hits_a_known_player() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([
             identity(300, "Neha", 26, false),
             hit(10, 777, 300, 500),
@@ -712,6 +763,37 @@ mod tests {
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].source.id, 778);
         assert_eq!(batch[0].source.name, "#778");
+    }
+
+    #[test]
+    fn nobody_is_counted_until_the_local_player_is_known_and_strangers_never() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            spawn(AULDOR, SCARECROW_CODE, false),
+            identity(14_055, "Nyla", 8, false),
+            hit(10, 14_055, AULDOR, 900),
+            hit(11, 300, AULDOR, 500),
+            hit(12, AULDOR, AULDOR, 851),
+        ]);
+        assert!(events.next_hits().is_none(), "nothing is decided before");
+
+        feed.apply([
+            (13, CombatRecord::LocalActor(300)),
+            hit(14, 300, AULDOR, 700),
+        ]);
+        let hits = events.next_hits().unwrap();
+        let counted: Vec<(u64, u64, u64)> = hits
+            .iter()
+            .filter_map(|hit| hit.event.as_ref())
+            .map(|event| (event.timestamp_ms, event.source.id, event.damage))
+            .collect();
+        assert_eq!(counted, [(11, 300, 500), (14, 300, 700)]);
+        // The stranger's hit is not counted but still shows the dummy is being fought.
+        let observed: Vec<(u64, bool)> = hits
+            .iter()
+            .map(|hit| (hit.timestamp_ms, hit.boss.is_some()))
+            .collect();
+        assert_eq!(observed, [(10, true), (11, true), (14, true)]);
     }
 
     #[test]
@@ -928,7 +1010,7 @@ mod tests {
 
     #[test]
     fn boss_health_is_sent_between_the_hits_around_it() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([
             spawn(AULDOR, AULDOR_CODE, true),
             hit(10, 300, AULDOR, 100),
@@ -957,7 +1039,7 @@ mod tests {
 
     #[test]
     fn dead_boss_takes_no_more_boss_hits() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([
             spawn(AULDOR, AULDOR_CODE, true),
             health(AULDOR, 0),
@@ -976,7 +1058,7 @@ mod tests {
             (UNNAMED_CODE, true, false),
         ];
         for (npc_code, grade, boss) in expected {
-            let (mut feed, events) = feed();
+            let (mut feed, events) = feed_counting_everyone();
             feed.apply([spawn(500, npc_code, grade), hit(10, 300, 500, 100)]);
             assert_eq!(
                 events.bosses()[0].0.is_some(),
@@ -989,7 +1071,7 @@ mod tests {
     #[test]
     fn training_dummy_is_named_where_a_boss_would_be() {
         for npc_code in [SCARECROW_CODE, WIRE_SCARECROW_CODE] {
-            let (mut feed, events) = feed();
+            let (mut feed, events) = feed_counting_everyone();
             feed.apply([spawn(500, npc_code, false), hit(10, 300, 500, 100)]);
             let bosses = events.bosses();
             let [(Some(dummy), true)] = bosses.as_slice() else {
@@ -1003,7 +1085,7 @@ mod tests {
 
     #[test]
     fn summoned_actor_is_never_a_boss() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         let (timestamp_ms, CombatRecord::Spawn(summon)) = spawn(500, AULDOR_CODE, true) else {
             unreachable!()
         };
@@ -1023,7 +1105,7 @@ mod tests {
 
     #[test]
     fn actor_id_taken_by_a_common_spawn_stops_being_a_boss() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([
             spawn(AULDOR, AULDOR_CODE, true),
             spawn(AULDOR, UNNAMED_CODE, false),
@@ -1073,7 +1155,7 @@ mod tests {
 
     #[test]
     fn boss_despawn_follows_the_hits_before_it_and_frees_the_id() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([
             spawn(AULDOR, AULDOR_CODE, true),
             hit(10, 300, AULDOR, 100),
@@ -1109,7 +1191,7 @@ mod tests {
 
     #[test]
     fn unidentified_actor_takes_the_class_of_its_skill_line() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([skill_hit(5_076, 13_043_450)]);
 
         let source = &events.next_events().unwrap()[0].source;
@@ -1122,7 +1204,7 @@ mod tests {
 
     #[test]
     fn class_taken_from_a_skill_survives_hits_that_carry_no_class() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([
             skill_hit(5_076, 300_111_511),
             skill_hit(5_076, 13_043_450),
@@ -1141,7 +1223,7 @@ mod tests {
 
     #[test]
     fn reused_actor_id_follows_the_skills_of_its_new_owner() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([skill_hit(5_076, 13_043_450), skill_hit(5_076, 17_010_000)]);
 
         assert_eq!(
@@ -1155,7 +1237,7 @@ mod tests {
 
     #[test]
     fn identified_actor_without_a_known_job_takes_the_class_of_its_skill_line() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([identity(301, "Kael", 0, false), skill_hit(301, 18_010_000)]);
 
         let source = &events.next_events().unwrap()[0].source;
@@ -1168,7 +1250,7 @@ mod tests {
 
     #[test]
     fn job_from_the_identity_frame_wins_over_the_skill_line() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([skill_hit(301, 11_020_345)]);
         feed.apply([identity(301, "Kael", 26, false), skill_hit(301, 11_020_345)]);
 
@@ -1202,7 +1284,7 @@ mod tests {
             (1_373_000_712, None),
         ];
         for (actor_id, (raw_skill_id, class_id)) in (1..).zip(expected) {
-            let (mut feed, events) = feed();
+            let (mut feed, events) = feed_counting_everyone();
             feed.apply([skill_hit(actor_id, raw_skill_id)]);
             assert_eq!(
                 events.next_events().unwrap()[0].source.class_id,
@@ -1214,7 +1296,7 @@ mod tests {
 
     #[test]
     fn identity_that_arrives_late_names_the_following_hits() {
-        let (mut feed, events) = feed();
+        let (mut feed, events) = feed_counting_everyone();
         feed.apply([hit(10, 301, 9_001, 100)]);
         feed.apply([identity(301, "Kael", 7, false), hit(20, 301, 9_001, 200)]);
 
