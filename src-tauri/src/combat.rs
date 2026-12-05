@@ -210,7 +210,10 @@ impl CombatFeed {
                 }
                 CombatRecord::BuffEnd(end) => self.buff_end(timestamp_ms, end, &mut hits),
                 CombatRecord::Stagger(stagger) => self.stagger(timestamp_ms, stagger, &mut hits),
-                CombatRecord::Buff(_) | CombatRecord::SkillUse(_) => {}
+                CombatRecord::Buff(_)
+                | CombatRecord::SkillUse(_)
+                | CombatRecord::CombatPower(_)
+                | CombatRecord::PartyProfile(_) => {}
             }
         }
         self.flush(&mut hits);
