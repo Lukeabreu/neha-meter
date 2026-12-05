@@ -8,7 +8,9 @@
   let topPlayerDamage = $derived(enc.playersOnly[0]?.damageStats.damageDealt ?? 0);
 </script>
 
-<div class="mx-auto flex h-12 w-full max-w-[70rem] items-center justify-center gap-1 px-2 py-1 text-xs tracking-tight">
+<div
+  class="bar-text mx-auto flex h-12 w-full max-w-[70rem] items-center justify-center gap-1 px-2 py-1 text-xs tracking-tight"
+>
   {#each enc.playersOnly as player, i (player.name)}
     <div
       class="relative flex w-32 flex-col justify-center gap-0.5"

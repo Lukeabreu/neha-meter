@@ -11,9 +11,12 @@ import {
 export type SkillSort = "damage" | "buffed" | "stagger";
 import { cardIds } from "./constants/cards";
 import type { EncounterState } from "./encounter.svelte";
+import { directHits, outcomeRate } from "./neha/outcomes";
+import type { NehaHitOutcomes } from "./neha/types";
 import { sumUdpsContributed } from "./skill.svelte";
 import { settings } from "./stores.svelte";
 import { type Entity, EntityType, type IncapacitatedEvent, type Skill } from "./types";
+import { EasedNumber } from "./utils/eased.svelte";
 import { hyperAwakeningIds } from "./utils/buffs";
 
 export const IDENTITY_BRAND_SKILL_ID = -210230;
@@ -78,9 +81,23 @@ export class EntityState {
     }
   });
 
+  private easedDps: EasedNumber | undefined = $state.raw();
+  private easedShare: EasedNumber | undefined = $state.raw();
+
+  /**
+   * Makes the printed DPS and damage share of a live row glide to each new value. Sorting, bar
+   * widths and tooltips keep the exact numbers. Call while a component is being set up.
+   */
+  easeDisplay() {
+    const exact = () =>
+      !this.encounter.live || settings.app.general.lowPerformanceMode || (this.encounter.encounter?.neha?.ended ?? false);
+    this.easedDps = new EasedNumber(() => this.dps, 1, exact);
+    this.easedShare = new EasedNumber(() => this.damageShare, 0.01, exact);
+  }
+
   dpsString = $derived.by(() => {
     if (this.encounter.duration > 0 || !this.encounter.live) {
-      return abbreviateNumberSplit(this.dps);
+      return abbreviateNumberSplit(this.easedDps ? this.easedDps.current : this.dps);
     } else {
       return abbreviateNumberSplit(0);
     }
@@ -111,7 +128,8 @@ export class EntityState {
   damageDealtWithoutSpecialOrHa = $derived(
     this.damageDealtWithoutSpecial - (this.entity.damageStats.hyperAwakeningDamage ?? 0)
   );
-  damagePercentage = $derived(((this.damageDealt / this.encounter.totalDamageDealt) * 100).toFixed(1));
+  damageShare = $derived((this.damageDealt / this.encounter.totalDamageDealt) * 100);
+  damagePercentage = $derived((this.easedShare ? this.easedShare.current : this.damageShare).toFixed(1));
   damageTakenString = $derived(abbreviateNumberSplit(this.entity.damageStats.damageTaken));
   unbuffedDps = $derived.by(() => {
     if (this.encounter.live) {
@@ -172,6 +190,20 @@ export class EntityState {
       return customRound((this.entity.damageStats.frontAttackDamage / this.damageDealtWithoutSpecialOrHa) * 100);
     }
     return "0";
+  });
+
+  outcomes = $derived(this.entity.neha?.outcomes);
+  directHits = $derived(directHits(this.entity.skillStats.hits, this.outcomes));
+  perfectRate = $derived(outcomeRate(this.outcomes?.perfect_hits, this.entity.skillStats.hits, this.outcomes));
+  doubleRate = $derived(outcomeRate(this.outcomes?.double_hits, this.entity.skillStats.hits, this.outcomes));
+  parriedRate = $derived(outcomeRate(this.outcomes?.parried_hits, this.entity.skillStats.hits, this.outcomes));
+  multiRate = $derived(outcomeRate(this.outcomes?.multi_hits, this.entity.skillStats.hits, this.outcomes));
+
+  healing = $derived(this.entity.neha?.healing ?? 0);
+  hps = $derived.by(() => {
+    const reported = this.entity.neha?.hps;
+    if (reported != null) return reported;
+    return this.encounter.duration > 0 ? this.healing / (this.encounter.duration / 1000) : 0;
   });
 
   incapacitatedTimeMs = $derived.by(() => {
@@ -326,6 +358,17 @@ export class EntityState {
   anySupportIdentity = $derived(this.skills.some((skill) => skill.buffedByIdentity > 0));
   anySupportBrand = $derived(this.skills.some((skill) => skill.debuffedBySupport > 0));
   anySupportHat = $derived(this.skills.some((skill) => skill.buffedByHat > 0));
+
+  private anySkillOutcome(key: keyof NehaHitOutcomes): boolean {
+    return this.skills.some((skill) => (skill.neha?.outcomes?.[key] ?? 0) > 0);
+  }
+
+  anyPerfect = $derived(this.anySkillOutcome("perfect_hits"));
+  anyDouble = $derived(this.anySkillOutcome("double_hits"));
+  anyParried = $derived(this.anySkillOutcome("parried_hits"));
+  anyMulti = $derived(this.anySkillOutcome("multi_hits"));
+  anyExtraHits = $derived(this.anySkillOutcome("extra_hits"));
+  anyDot = $derived(this.anySkillOutcome("dot_hits") || this.anySkillOutcome("dot_damage"));
 
   anyCooldownRatio = $derived(this.skills.some((skill) => skill.timeAvailable));
   anyStagger = $derived(this.entity.damageStats.stagger > 0);

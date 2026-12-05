@@ -10,7 +10,21 @@ export interface NehaSkill {
   name: string;
 }
 
-export interface NehaSkillSnapshot {
+// Counters of how hits landed. All optional: older backends and saved encounters do not send them.
+// extra_damage and dot_damage are already inside damage.
+export interface NehaHitOutcomes {
+  perfect_hits?: number;
+  double_hits?: number;
+  parried_hits?: number;
+  evaded_hits?: number;
+  multi_hits?: number;
+  extra_hits?: number;
+  extra_damage?: number;
+  dot_hits?: number;
+  dot_damage?: number;
+}
+
+export interface NehaSkillSnapshot extends NehaHitOutcomes {
   skill: NehaSkill;
   damage: number;
   hits: number;
@@ -26,7 +40,7 @@ export interface NehaSkillSnapshot {
   average_interval_ms?: number | null;
 }
 
-export interface NehaPlayerSnapshot {
+export interface NehaPlayerSnapshot extends NehaHitOutcomes {
   player: NehaPlayer;
   damage: number;
   boss_damage: number;
@@ -48,6 +62,8 @@ export interface NehaPlayerSnapshot {
   dead_since_ms?: number | null;
   stagger?: number;
   combat_power?: number | null;
+  healing?: number;
+  hps?: number;
 }
 
 export interface NehaBossStagger {
@@ -68,6 +84,8 @@ export interface NehaBoss {
   hp: number;
   max_hp: number;
   stagger?: NehaBossStagger | null;
+  dungeon?: string | null;
+  difficulty?: string | null;
 }
 
 export interface NehaBossPace {
@@ -93,6 +111,52 @@ export interface NehaCapture {
   last_loss_ms: number | null;
 }
 
+/** A timed run on a training dummy: only the local player's own hits count. */
+export interface NehaDummyRun {
+  state: "running" | "finished" | "cancelled";
+  run_id: string;
+  /** Null for a run without a time limit. */
+  length_s: number | null;
+  elapsed_s: number;
+  left_s: number | null;
+  label: string;
+  /** False once another player's effect was on the local player during the run. */
+  clean: boolean;
+  dps: number;
+  /** While running: percent ahead of the best run at the same elapsed time. */
+  pace_pct: number | null;
+  /** Once finished: percent against the best and against the previous run. */
+  vs_best_pct: number | null;
+  vs_last_pct: number | null;
+  new_best: boolean;
+  /** The runs this one is compared with, as they stood before it. */
+  best_dps: number | null;
+  last_dps: number | null;
+  /** Why a cancelled run was cancelled; older backends do not say. */
+  cancel_reason?: NehaDummyCancelReason | null;
+  /** False when the run is not kept: the character is not known yet, or the meter is replaying or in demo mode. */
+  stored?: boolean;
+}
+
+export type NehaDummyCancelReason = "idle" | "too_short" | "map_change" | "turned_off";
+
+export type NehaDummyLength = 60 | 120 | 180 | 300 | null;
+
+/** Owned and stored by the backend; the label is the one given to runs that start from now on. */
+export interface NehaDummySettings {
+  auto: boolean;
+  length_s: NehaDummyLength;
+  label: string;
+}
+
+/** Best and previous run of the local character at the chosen length; character is null while unknown. */
+export interface NehaDummyRecords {
+  character: string | null;
+  length_s: NehaDummyLength;
+  best_dps: number | null;
+  last_dps: number | null;
+}
+
 export interface NehaSnapshot {
   origin: "live" | "replay" | "demo";
   status: "idle" | "active";
@@ -110,6 +174,26 @@ export interface NehaSnapshot {
   time_to_kill_ms?: number | null;
   enrage?: NehaEnrage | null;
   dummy?: boolean;
+  dummy_run?: NehaDummyRun | null;
   capture?: NehaCapture | null;
   map?: NehaMap | null;
+}
+
+/** A finished fight as the backend stored it; snapshot is the last one of the fight. */
+export interface NehaSavedFight {
+  id: number;
+  favorite: boolean;
+  cleared: boolean;
+  fightStart: number;
+  duration: number;
+  /** Health the boss had left, 0 to 100, on a fight that did not end in a kill. */
+  bossHpPct?: number | null;
+  dummy?: boolean;
+  bossOnlyDamage?: boolean;
+  snapshot: NehaSnapshot;
+}
+
+/** The part of the capture report the meter reads; null when nothing is captured (replay, demo). */
+export interface NehaCaptureDiagnostics {
+  flows?: { status?: string }[];
 }

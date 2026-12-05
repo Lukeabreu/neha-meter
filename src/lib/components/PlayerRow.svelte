@@ -7,6 +7,7 @@
   import { screenshot, settings } from "#lib/stores.svelte.js";
   import { EntityType, type Entity } from "#lib/types.ts";
   import { nehaFeatures } from "#lib/neha/features.ts";
+  import { isHealOnly } from "#lib/neha/healer.ts";
   import { getClassIcon, isNameValid, LOA_BIBLE_URL } from "#lib/utils.ts";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { tick } from "svelte";
@@ -30,6 +31,7 @@
   let { enc, entity, width, shadow = false, sortable = true }: Props = $props();
 
   let entityState = new EntityState(entity, enc);
+  entityState.easeDisplay();
   $effect(() => {
     entityState.entity = entity;
     entityState.encounter = enc;
@@ -41,8 +43,13 @@
     easing: cubicOut
   });
   $effect(() => {
-    tweenedValue.set(width ?? 0);
+    // With nobody dealing damage the share of the top damage is 0 / 0.
+    tweenedValue.set(width || 0);
   });
+
+  // The columns that still say something about a player who only healed.
+  const healerColumns = new Set(["Dead", "Deaths", "GRAB", "INCAP", "HPS"]);
+  let healOnly = $derived(isHealOnly(entity));
 
   let alpha = $derived(enc.live && !settings.app.meter.showClassColors ? 0 : 0.6);
 </script>
@@ -117,7 +124,7 @@
         {/if}
       {/snippet}
 
-      {#if isEncounterSource && columnDef.headerText !== "rDPS"}
+      {#if (isEncounterSource && columnDef.headerText !== "rDPS") || (healOnly && !healerColumns.has(columnDef.headerText))}
         -
       {:else}
         <QuickTooltip tooltip={columnDef.valueTooltip ? tooltip : null}>
@@ -131,5 +138,6 @@
 <td
   class="absolute left-0 -z-10 h-7 px-2 py-1"
   class:shadow-md={shadow}
+  class:hidden={healOnly}
   style="background-color: rgb(from {entityState.color} r g b / {alpha}); width: {tweenedValue.current}%"
 ></td>

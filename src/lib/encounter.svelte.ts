@@ -1,6 +1,8 @@
 import { type ContributionSplit, type Encounter, type Entity, EntityType, type PersonalBest } from "#lib/types.ts";
 
 import { classNameToClassId } from "./constants/classes";
+import { bossPlaceLabel } from "./neha/bossPlace";
+import { isHealOnly } from "./neha/healer";
 import { sumUdpsContributed } from "./skill.svelte";
 import { settings } from "./stores.svelte";
 import { abbreviateNumber, getBaseDamage, getRDamage, timestampToMinutesAndSeconds } from "./utils";
@@ -43,7 +45,7 @@ export class EncounterState {
   players = $derived.by(() => {
     if (!this.encounter) return [];
     const entities = Object.values(this.encounter.entities).filter((e) => {
-      if (e.damageStats.damageDealt <= 0) return false;
+      if (e.damageStats.damageDealt <= 0 && !isHealOnly(e)) return false;
       const isValidPlayer = e.entityType === EntityType.PLAYER && e.classId !== 0;
       if (settings.app.general.showEsther) {
         return isValidPlayer || e.entityType === EntityType.ESTHER;
@@ -69,7 +71,7 @@ export class EncounterState {
     if (!this.encounter) return [];
     return Object.values(this.encounter.entities)
       .filter((e) => {
-        if (e.damageStats.damageDealt <= 0) return false;
+        if (e.damageStats.damageDealt <= 0 && !isHealOnly(e)) return false;
 
         return e.entityType === EntityType.PLAYER && e.classId !== 0;
       })
@@ -133,6 +135,10 @@ export class EncounterState {
     let anyStagger = false;
     let anyUnbuffedDamage = false;
     let anyRdpsContributionsRaw = false;
+    let anyPerfect = false;
+    let anyDouble = false;
+    let anyHealing = false;
+    let anyHealOnly = false;
     const supportNames = new Set<string>();
 
     for (const p of this.players) {
@@ -156,6 +162,10 @@ export class EncounterState {
       if (ds.stagger > 0) anyStagger = true;
       if (ds.unbuffedDamage > 0) anyUnbuffedDamage = true;
       if (ds.rdpsDamageGiven > 0 || ds.rdpsDamageReceived > 0) anyRdpsContributionsRaw = true;
+      if ((p.neha?.outcomes?.perfect_hits ?? 0) > 0) anyPerfect = true;
+      if ((p.neha?.outcomes?.double_hits ?? 0) > 0) anyDouble = true;
+      if ((p.neha?.healing ?? 0) > 0 || (p.neha?.hps ?? 0) > 0) anyHealing = true;
+      if (isHealOnly(p)) anyHealOnly = true;
 
       for (const skill of Object.values(p.skills)) {
         if (sumUdpsContributed(skill, [1, 3, 5]) > 0) {
@@ -181,6 +191,10 @@ export class EncounterState {
       anyStagger,
       anyUnbuffedDamage,
       anyRdpsContributionsRaw,
+      anyPerfect,
+      anyDouble,
+      anyHealing,
+      anyHealOnly,
       supportNames
     };
   });
@@ -201,6 +215,11 @@ export class EncounterState {
   anyPlayerGrabbed = $derived(this.aggregates.anyPlayerGrabbed);
   anyStagger = $derived(this.aggregates.anyStagger);
   anyUnbuffedDamage = $derived(this.aggregates.anyUnbuffedDamage);
+  anyPerfect = $derived(this.aggregates.anyPerfect);
+  anyDouble = $derived(this.aggregates.anyDouble);
+  anyHealing = $derived(this.aggregates.anyHealing);
+  /** A listed player healed without dealing damage, so their row has nothing but healing to show. */
+  anyHealOnly = $derived(this.aggregates.anyHealOnly);
   anyUdpsContributions = $derived(this.aggregates.supportNames.size > 0);
   supportNames = $derived(this.aggregates.supportNames);
   anyRdpsContributions = $derived(
@@ -529,6 +548,12 @@ export class EncounterState {
 
   /** Name of the map the fight is in; undefined when unknown. */
   mapName = $derived(this.encounter?.neha?.map?.name ?? undefined);
+
+  /** Dungeon and difficulty of the boss as one label; undefined when unknown. */
+  bossPlace = $derived(bossPlaceLabel(this.encounter?.currentBoss?.neha));
+
+  /** The timed training dummy run on screen; undefined when there is none. */
+  dummyRun = $derived(this.encounter?.neha?.dummyRun ?? undefined);
 
   captureLoss = $derived.by(() => {
     const capture = this.encounter?.neha?.capture;

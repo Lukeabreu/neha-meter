@@ -1,10 +1,23 @@
 <script lang="ts" module>
-  export { damageValue, percentValue, skillTooltip, middot, badTooltip, fadTooltip, difficultyColor };
+  export {
+    damageValue,
+    percentValue,
+    rateValue,
+    rateTooltip,
+    extraHitsValue,
+    dotValue,
+    skillTooltip,
+    middot,
+    badTooltip,
+    fadTooltip,
+    difficultyColor
+  };
 </script>
 
 <script lang="ts">
   import { EntityState } from "#lib/entity.svelte.ts";
   import type { Skill } from "#lib/types.ts";
+  import { abbreviateNumberSplit, customRound } from "#lib/utils.ts";
 
   import SkillTooltip from "./tooltips/SkillTooltip.svelte";
 </script>
@@ -25,6 +38,43 @@
 <!-- Render value + percent -->
 {#snippet percentValue(val: string | number)}
   {val}<span class="text-xxs text-gray-300">%</span>
+{/snippet}
+
+<!-- Share of the direct hits; a dash when the counter was not sent or no direct hit landed -->
+{#snippet rateValue(rate: number | null)}
+  {#if rate == null}
+    -
+  {:else}
+    {@render percentValue(customRound(rate))}
+  {/if}
+{/snippet}
+
+{#snippet rateTooltip(count: number | undefined, direct: number)}
+  {#if count == null}
+    Not reported for this fight
+  {:else}
+    {count.toLocaleString()} of {Math.max(direct, 0).toLocaleString()} direct hits
+  {/if}
+{/snippet}
+
+{#snippet extraHitsValue(hits: number | undefined, damage: number | undefined)}
+  {#if hits}
+    {hits}<span class="text-xxs text-gray-300">&nbsp;/&nbsp;</span>{@render damageValue(
+      abbreviateNumberSplit(damage ?? 0)
+    )}
+  {:else}
+    -
+  {/if}
+{/snippet}
+
+{#snippet dotValue(damage: number | undefined, ticks: number | undefined)}
+  {#if damage || ticks}
+    {@render damageValue(abbreviateNumberSplit(damage ?? 0))}<span class="text-xxs text-gray-300"
+      >&nbsp;({ticks ?? 0})</span
+    >
+  {:else}
+    -
+  {/if}
 {/snippet}
 
 {#snippet difficultyColor(difficulty: string)}

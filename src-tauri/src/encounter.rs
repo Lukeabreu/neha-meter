@@ -2,28 +2,59 @@
 //! combat or takes its first hit, and closes when the boss dies, leaves combat, the party
 //! wipes, the map changes or the fight goes quiet; anything else is over after a longer
 //! quiet spell, and the next hit starts a fresh encounter. A training dummy opens an
-//! encounter like a boss but ends only like a common one.
+//! encounter like a boss but ends only like a common one, unless a dummy run is on: a run
+//! starts the meter over and ends the encounter by its own clock. A hit the target avoided
+//! and a heal are counted by the encounter under way and open or extend none.
 
 use std::{collections::HashMap, time::Duration};
 
 use neha_catalog::BossRage;
 use neha_core::{
-    CombatEvent, EncounterOrigin, EncounterSnapshot, Meter, enrage_countdown, time_to_kill_ms,
+    CombatEvent, EncounterOrigin, EncounterSnapshot, Meter, Player, enrage_countdown,
+    time_to_kill_ms,
 };
 use serde::Serialize;
 
+use crate::dummy::{self, Blow, CancelReason, Routed, Runs};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(into = "BossView")]
 pub struct Boss {
     pub id: u64,
     pub name: String,
     pub hp: u64,
     pub max_hp: u64,
-    #[serde(skip)]
     pub npc_code: u32,
-    #[serde(skip)]
     pub dummy: bool,
     /// `None` for a boss without a gauge.
     pub stagger: Option<StaggerGauge>,
+}
+
+/// What the windows are told of a boss: where the catalog places it, in place of its code.
+#[derive(Serialize)]
+struct BossView {
+    id: u64,
+    name: String,
+    hp: u64,
+    max_hp: u64,
+    stagger: Option<StaggerGauge>,
+    dungeon: Option<&'static str>,
+    difficulty: Option<&'static str>,
+}
+
+impl From<Boss> for BossView {
+    fn from(boss: Boss) -> Self {
+        let place = neha_catalog::npc_dungeon(boss.npc_code);
+        Self {
+            id: boss.id,
+            name: boss.name,
+            hp: boss.hp,
+            max_hp: boss.max_hp,
+            stagger: boss.stagger,
+            dungeon: place.map(|place| place.dungeon),
+            difficulty: place.and_then(|place| place.difficulty),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -63,11 +94,21 @@ pub struct Enrage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub timestamp_ms: u64,
-    /// The boss that took the hit.
+    /// The boss that took the hit, or the training dummy when the hit is the local
+    /// player's.
     pub boss: Option<Boss>,
+    /// The local player dealt it, itself or through a summon.
+    pub own: bool,
     /// `None` when the hit comes from outside the party: it shows a boss is being
     /// fought and adds nothing to the meter.
     pub event: Option<CombatEvent>,
+}
+
+impl Hit {
+    /// The target avoided the hit, which dealt nothing.
+    pub fn avoided(&self) -> bool {
+        self.event.as_ref().is_some_and(|event| event.evaded)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,11 +137,21 @@ pub enum Observed {
     Running,
     /// The hit opened an encounter and what the meter showed before was cleared.
     Fresh,
-    /// The hit landed on a common target while a kill is still on screen.
+    /// The hit landed on a common target while a kill or a dummy run is still on screen.
     Held,
+    /// Kept off the meter: by a dummy run, or avoided by its target with no encounter
+    /// under way to count it in.
+    LeftOut,
+    /// The target avoided the hit: the encounter under way counts it as that, and it is
+    /// no sign the fight goes on.
+    Avoided,
 }
 
+/// Told of an encounter the moment it ends, while it still is as it ended.
+pub type EndListener = Box<dyn FnMut(&Encounter) + Send>;
+
 pub struct Encounter {
+    on_end: Option<EndListener>,
     meter: Meter,
     origin: EncounterOrigin,
     timing: Timing,
@@ -110,7 +161,9 @@ pub struct Encounter {
     pulled_at_ms: Option<u64>,
     rage: Option<BossRage>,
     cleared_at_ms: Option<u64>,
-    heals_left_out: u64,
+    run_ended_at_ms: Option<u64>,
+    runs: Runs,
+    healing: u64,
     deaths: HashMap<u64, u32>,
     stagger: HashMap<u64, u64>,
     stagger_unattributed: u64,
@@ -127,6 +180,7 @@ impl Encounter {
 
     pub fn with_timing(origin: EncounterOrigin, timing: Timing) -> Self {
         Self {
+            on_end: None,
             meter: Meter::new(origin),
             origin,
             timing,
@@ -136,7 +190,9 @@ impl Encounter {
             pulled_at_ms: None,
             rage: None,
             cleared_at_ms: None,
-            heals_left_out: 0,
+            run_ended_at_ms: None,
+            runs: runs_of(origin, dummy::Timing::default()),
+            healing: 0,
             deaths: HashMap::new(),
             stagger: HashMap::new(),
             stagger_unattributed: 0,
@@ -146,9 +202,147 @@ impl Encounter {
         }
     }
 
+    #[cfg(test)]
+    pub fn with_run_timing(mut self, timing: dummy::Timing) -> Self {
+        self.runs = runs_of(self.origin, timing);
+        self
+    }
+
+    /// `listener` is called at every end from now on: a kill, a try, a run that ended, a
+    /// quiet spell or a change of map.
+    pub fn on_end(&mut self, listener: EndListener) {
+        self.on_end = Some(listener);
+    }
+
+    // What the end shows has to be in place before this is called.
+    fn close(&mut self) {
+        self.ended = true;
+        if let Some(mut listener) = self.on_end.take() {
+            listener(self);
+            self.on_end = Some(listener);
+        }
+    }
+
+    pub fn runs(&self) -> &Runs {
+        &self.runs
+    }
+
+    pub fn runs_mut(&mut self) -> &mut Runs {
+        &mut self.runs
+    }
+
     /// Notes when a hit happened and on which boss, whether or not it ends up counted.
     pub fn observe(&mut self, timestamp_ms: u64, boss: Option<&Boss>) -> Observed {
         self.engage(timestamp_ms, boss, "its first hit")
+    }
+
+    /// Notes a hit as `observe` does, after the dummy runs had their say on it. `counted`
+    /// when the meter is about to count it.
+    pub fn observe_hit(&mut self, hit: &Hit, counted: bool) -> Observed {
+        let dummy = hit.boss.as_ref().filter(|boss| boss.dummy);
+        let avoided = hit.avoided();
+        let blow = Blow {
+            timestamp_ms: hit.timestamp_ms,
+            own: hit.own,
+            on_dummy: dummy.is_some(),
+            direct: hit.event.as_ref().is_some_and(|event| !event.over_time),
+            avoided,
+            damage: hit
+                .event
+                .as_ref()
+                .filter(|_| counted)
+                .map(|event| event.damage),
+        };
+        let busy = self.boss_fight_running() && !self.quiet_at(hit.timestamp_ms);
+        match (self.runs.route(blow, busy), dummy) {
+            (Routed::LeftOut, _) => Observed::LeftOut,
+            (Routed::Start, Some(dummy)) => {
+                if !self.ended {
+                    self.give_up(self.idle_window());
+                }
+                let shown = self.has_hits() || self.ended || self.boss.is_some();
+                self.reset();
+                self.last_hit_ms = Some(hit.timestamp_ms);
+                self.pull(dummy, hit.timestamp_ms, "a dummy run");
+                self.runs
+                    .start(hit.timestamp_ms, blow.damage.unwrap_or_default());
+                if shown {
+                    Observed::Fresh
+                } else {
+                    Observed::Running
+                }
+            }
+            _ if avoided => {
+                if self.under_way(hit.timestamp_ms) {
+                    Observed::Avoided
+                } else {
+                    Observed::LeftOut
+                }
+            }
+            _ => self.observe(hit.timestamp_ms, hit.boss.as_ref()),
+        }
+    }
+
+    /// Moves the dummy run's clock to a time the capture told of. Returns whether that
+    /// ended the run, and the encounter with it.
+    pub fn advance(&mut self, timestamp_ms: u64) -> bool {
+        match self.runs.advance(timestamp_ms) {
+            Some(ended_at_ms) => {
+                self.end_run(ended_at_ms);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Ends the dummy run as if nothing more came until its deadline. Returns whether one
+    /// was running.
+    pub fn expire_run(&mut self) -> bool {
+        self.runs
+            .deadline_ms()
+            .is_some_and(|deadline| self.advance(deadline))
+    }
+
+    /// How long the running dummy run has before it ends without another hit.
+    pub fn run_due_in(&self) -> Option<Duration> {
+        self.runs.due_in()
+    }
+
+    pub fn dummy_run(&self, now_ms: u64) -> Option<dummy::RunView> {
+        self.runs.view(now_ms)
+    }
+
+    /// Turns dummy runs on or off; off cancels the one under way. Returns whether one was.
+    pub fn set_dummy_auto(&mut self, auto: bool) -> bool {
+        let cancelled = self.runs.set_auto(auto);
+        if cancelled {
+            self.end_run(self.last_hit_ms.unwrap_or_default());
+        }
+        cancelled
+    }
+
+    /// The rates of the encounter fall with the wall clock while no hit comes.
+    pub fn ticking(&self) -> bool {
+        self.origin != EncounterOrigin::Replay && !self.ended && self.has_hits()
+    }
+
+    // The result of a run stays up the way a kill does.
+    fn end_run(&mut self, timestamp_ms: u64) {
+        if !self.ended {
+            self.run_ended_at_ms = Some(timestamp_ms);
+            self.close();
+        }
+    }
+
+    /// A counted hit opened the encounter and neither its end nor a quiet spell closed it.
+    pub fn under_way(&self, timestamp_ms: u64) -> bool {
+        !self.ended && self.has_hits() && !self.quiet_at(timestamp_ms)
+    }
+
+    fn quiet_at(&self, timestamp_ms: u64) -> bool {
+        let window = self.idle_window();
+        self.last_hit_ms
+            .is_some_and(|last| u128::from(timestamp_ms.saturating_sub(last)) >= window.as_millis())
     }
 
     /// A boss entered or left combat. Entering opens its fight like a first hit; leaving
@@ -179,9 +373,7 @@ impl Encounter {
             return Observed::Held;
         }
         let window = self.idle_window();
-        let quiet = self.last_hit_ms.is_some_and(|last| {
-            u128::from(timestamp_ms.saturating_sub(last)) >= window.as_millis()
-        });
+        let quiet = self.quiet_at(timestamp_ms);
         self.last_hit_ms = Some(
             self.last_hit_ms
                 .map_or(timestamp_ms, |last| last.max(timestamp_ms)),
@@ -194,6 +386,20 @@ impl Encounter {
                 .is_none_or(|current| current.dummy && !incoming.dummy)
         });
         if !over && !opens_boss {
+            // Only the local player's hits name a dummy, so another one is where it went.
+            if let (Some(current), Some(incoming)) = (self.boss.as_mut(), boss)
+                && current.dummy
+                && incoming.dummy
+                && current.id != incoming.id
+            {
+                log::info!(
+                    "encounter: training dummy changed: {} actor={} after actor={}",
+                    incoming.name,
+                    incoming.id,
+                    current.id
+                );
+                *current = incoming.clone();
+            }
             return Observed::Running;
         }
         // Hits that arrive in a burst never meet the clock that closes a quiet fight.
@@ -262,16 +468,16 @@ impl Encounter {
             return;
         }
         log::info!(
-            "encounter: boss try, {reason}: {} actor={} hp={}/{} deaths={} stagger_unattributed={} heals_left_out={}",
+            "encounter: boss try, {reason}: {} actor={} hp={}/{} deaths={} stagger_unattributed={} healing={}",
             boss.name,
             boss.id,
             boss.hp,
             boss.max_hp,
             self.deaths.values().sum::<u32>(),
             self.stagger_unattributed,
-            self.heals_left_out
+            self.healing
         );
-        self.ended = true;
+        self.close();
     }
 
     fn boss_fight_running(&self) -> bool {
@@ -285,10 +491,14 @@ impl Encounter {
     /// The local player was placed in another map, which ends what was running there.
     pub fn change_map(&mut self, id: u32, name: Option<String>) -> bool {
         let left = self.map.as_ref().map(|map| map.id);
+        let ended = left.is_some_and(|left| left != id) && !self.ended && self.leave_map();
         self.map = Some(MapView { id, name });
-        if left.is_none_or(|left| left == id) || self.ended {
-            return false;
-        }
+        ended
+    }
+
+    // The map is still the one that was left, which is where what ends here was fought.
+    fn leave_map(&mut self) -> bool {
+        self.runs.abandon(CancelReason::MapChange);
         if self.boss_fight_running() {
             self.close_try("the map changed");
             return true;
@@ -296,10 +506,10 @@ impl Encounter {
         let ended = self.has_hits() || self.boss.is_some();
         if self.has_hits() {
             log::info!(
-                "encounter: ended, the map changed, heals_left_out={}",
-                self.heals_left_out
+                "encounter: ended, the map changed, healing={}",
+                self.healing
             );
-            self.ended = true;
+            self.close();
         } else {
             self.boss = None;
         }
@@ -379,9 +589,16 @@ impl Encounter {
         self.meter.apply(event);
     }
 
-    /// Notes heals that were kept off the meter, so a recording can be checked against it.
-    pub fn leave_out_heals(&mut self, healed: u64) {
-        self.heals_left_out += healed;
+    /// Counts what a player healed, `own` when it is the local player. A heal opens no
+    /// encounter and keeps none open: one that comes with none under way is nobody's, and
+    /// a dummy run takes the local player's only. Returns whether it was counted.
+    pub fn heal(&mut self, player: &Player, amount: u64, own: bool, timestamp_ms: u64) -> bool {
+        if !self.under_way(timestamp_ms) || (self.runs.running() && !own) {
+            return false;
+        }
+        self.meter.apply_heal(player, amount, timestamp_ms);
+        self.healing = self.healing.saturating_add(amount);
+        true
     }
 
     /// Moves the bar of the boss being fought; at zero the fight is won. Returns false
@@ -399,7 +616,7 @@ impl Encounter {
         }
         let snapshot = self.meter.snapshot(0);
         log::info!(
-            "encounter: boss killed: {} actor={} damage={} duration_ms={} players={} deaths={} stagger_unattributed={} heals_left_out={}",
+            "encounter: boss killed: {} actor={} damage={} duration_ms={} players={} deaths={} stagger_unattributed={} healing={}",
             boss.name,
             boss.id,
             snapshot.total_damage,
@@ -407,11 +624,11 @@ impl Encounter {
             snapshot.players.len(),
             self.deaths.values().sum::<u32>(),
             self.stagger_unattributed,
-            self.heals_left_out
+            self.healing
         );
         if self.has_hits() {
-            self.ended = true;
             self.cleared_at_ms = Some(timestamp_ms);
+            self.close();
         } else {
             // Nobody counted took part, so there is no result worth keeping up.
             self.boss = None;
@@ -450,6 +667,9 @@ impl Encounter {
     /// Closes the running encounter after a quiet spell. Returns false when nothing the
     /// windows show changed.
     pub fn end(&mut self) -> bool {
+        if self.expire_run() {
+            return true;
+        }
         if self.ended {
             return false;
         }
@@ -458,12 +678,14 @@ impl Encounter {
 
     pub fn reset(&mut self) {
         self.meter.reset();
+        self.runs.clear();
         self.ended = false;
         self.boss = None;
         self.pulled_at_ms = None;
         self.rage = None;
         self.cleared_at_ms = None;
-        self.heals_left_out = 0;
+        self.run_ended_at_ms = None;
+        self.healing = 0;
         self.deaths.clear();
         self.stagger.clear();
         self.stagger_unattributed = 0;
@@ -557,18 +779,18 @@ impl Encounter {
         let counted = self.has_hits();
         match &self.boss {
             Some(boss) if boss.dummy && counted => log::info!(
-                "encounter: training dummy ended after {window:?} without a hit: {} actor={} heals_left_out={}",
+                "encounter: training dummy ended after {window:?} without a hit: {} actor={} healing={}",
                 boss.name,
                 boss.id,
-                self.heals_left_out
+                self.healing
             ),
             Some(boss) if counted => log::info!(
-                "encounter: boss try: {} actor={} hp={}/{} after {window:?} without a hit, heals_left_out={}",
+                "encounter: boss try: {} actor={} hp={}/{} after {window:?} without a hit, healing={}",
                 boss.name,
                 boss.id,
                 boss.hp,
                 boss.max_hp,
-                self.heals_left_out
+                self.healing
             ),
             Some(boss) => log::info!(
                 "encounter: boss fight dropped, nobody counted hit {} actor={}",
@@ -577,28 +799,39 @@ impl Encounter {
             ),
             None if counted => {
                 log::info!(
-                    "encounter: ended after {window:?} without a hit, heals_left_out={}",
-                    self.heals_left_out
+                    "encounter: ended after {window:?} without a hit, healing={}",
+                    self.healing
                 );
             }
             None => {}
         }
         if counted {
-            self.ended = true;
+            self.close();
             return true;
         }
         self.boss.take().is_some()
     }
 
     fn holds_result(&self, timestamp_ms: u64) -> bool {
-        self.cleared_at_ms.is_some_and(|cleared_at| {
-            u128::from(timestamp_ms.saturating_sub(cleared_at))
-                < self.timing.result_hold.as_millis()
+        let shown_since = self.cleared_at_ms.or(self.run_ended_at_ms);
+        shown_since.is_some_and(|since| {
+            u128::from(timestamp_ms.saturating_sub(since)) < self.timing.result_hold.as_millis()
         })
     }
 
+    // The meter keeps a hit its target avoided, which is no hit of the encounter.
     fn has_hits(&self) -> bool {
-        !self.meter.events().is_empty()
+        self.meter.events().iter().any(|event| !event.evaded)
+    }
+}
+
+// Only a live session has runs of the user's own to keep.
+fn runs_of(origin: EncounterOrigin, timing: dummy::Timing) -> Runs {
+    let runs = Runs::new(origin != EncounterOrigin::Replay, timing);
+    if origin == EncounterOrigin::Live {
+        runs
+    } else {
+        runs.without_records()
     }
 }
 
@@ -639,6 +872,12 @@ mod tests {
             guaranteed_critical: false,
             cast_id: None,
             over_time: false,
+            perfect: false,
+            double: false,
+            parried: false,
+            evaded: false,
+            extra_hits: 0,
+            extra_damage: 0,
         }
     }
 
@@ -1314,5 +1553,256 @@ mod tests {
 
         assert_eq!(encounter.player_state(1, None).combat_power, Some(257_757));
         assert_eq!(encounter.player_state(2, None).combat_power, None);
+    }
+
+    fn avoided(timestamp_ms: u64, boss: Option<Boss>) -> Hit {
+        Hit {
+            timestamp_ms,
+            boss,
+            own: true,
+            event: Some(CombatEvent {
+                evaded: true,
+                ..hit(timestamp_ms, 0)
+            }),
+        }
+    }
+
+    fn on_scarecrow(timestamp_ms: u64, damage: u64) -> Hit {
+        Hit {
+            timestamp_ms,
+            boss: Some(scarecrow()),
+            own: true,
+            event: Some(hit(timestamp_ms, damage)),
+        }
+    }
+
+    /// Feeds one hit the way the feed does: observed, then counted unless it is kept out.
+    fn feed_hit(encounter: &mut Encounter, hit: Hit) -> Observed {
+        let observed = encounter.observe_hit(&hit, true);
+        if !matches!(observed, Observed::Held | Observed::LeftOut)
+            && let Some(event) = hit.event
+        {
+            encounter.apply(event);
+        }
+        observed
+    }
+
+    fn healer() -> Player {
+        Player {
+            id: 4,
+            name: "Rin".to_owned(),
+            class_id: Some(17),
+            class_name: "Cleric".to_owned(),
+        }
+    }
+
+    #[test]
+    fn avoided_hit_opens_no_encounter_whatever_it_was_aimed_at() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        for target in [None, Some(boss(AULDOR, "Divine Auldor")), Some(scarecrow())] {
+            assert_eq!(
+                feed_hit(&mut encounter, avoided(1_000, target)),
+                Observed::LeftOut
+            );
+        }
+
+        let snapshot = encounter.snapshot(NOW_MS);
+        assert_eq!(snapshot.status, MeterStatus::Idle);
+        assert!(snapshot.players.is_empty());
+        assert!(encounter.boss().is_none());
+        assert!(encounter.dummy_run(1_000).is_none());
+        assert!(!encounter.end(), "there is nothing to end");
+    }
+
+    #[test]
+    fn avoided_hit_is_counted_by_the_encounter_under_way_and_does_not_keep_it_open() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+        assert_eq!(
+            feed_hit(&mut encounter, avoided(50_000, None)),
+            Observed::Avoided
+        );
+
+        let snapshot = encounter.snapshot(0);
+        let player = &snapshot.players[0];
+        assert_eq!(
+            (player.hits, player.evaded_hits, player.damage),
+            (1, 1, 100)
+        );
+        assert_eq!(snapshot.duration_ms, 0, "the fight is as long as its hits");
+
+        // The quiet window still runs from the hit that landed.
+        assert_eq!(feed(&mut encounter, 1_000 + IDLE_MS, 7), Observed::Fresh);
+        assert_eq!(encounter.snapshot(0).players[0].evaded_hits, 0);
+    }
+
+    #[test]
+    fn avoided_hit_is_left_out_once_the_encounter_went_quiet_or_ended() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+        assert_eq!(
+            feed_hit(&mut encounter, avoided(1_000 + IDLE_MS, None)),
+            Observed::LeftOut
+        );
+        assert!(encounter.end());
+        assert_eq!(
+            feed_hit(&mut encounter, avoided(2_000, None)),
+            Observed::LeftOut
+        );
+        assert_eq!(encounter.snapshot(0).players[0].evaded_hits, 0);
+    }
+
+    #[test]
+    fn avoided_hit_does_not_pull_a_boss_or_hold_off_its_wipe_window() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        let auldor = || Some(boss(AULDOR, "Divine Auldor"));
+        feed(&mut encounter, 1_000, 100);
+        assert_eq!(
+            feed_hit(&mut encounter, avoided(2_000, auldor())),
+            Observed::Avoided
+        );
+        assert!(
+            encounter.boss().is_none(),
+            "a miss is no first hit on a boss"
+        );
+
+        assert_eq!(
+            feed_boss(&mut encounter, 3_000, 100, AULDOR),
+            Observed::Fresh
+        );
+        feed_hit(&mut encounter, avoided(3_000 + WIPE_MS - 1, auldor()));
+        assert!(
+            !encounter.under_way(3_000 + WIPE_MS),
+            "the try is over a wipe window after the last hit that landed"
+        );
+    }
+
+    #[test]
+    fn avoided_hit_neither_starts_a_dummy_run_nor_keeps_one_going() {
+        let mut encounter = Encounter::new(EncounterOrigin::Replay);
+        assert_eq!(
+            feed_hit(&mut encounter, avoided(1_000, Some(scarecrow()))),
+            Observed::LeftOut
+        );
+        assert!(!encounter.runs().running());
+        assert!(encounter.boss().is_none());
+
+        feed_hit(&mut encounter, on_scarecrow(2_000, 150));
+        feed_hit(&mut encounter, on_scarecrow(5_000, 150));
+        assert!(encounter.runs().running());
+        assert_eq!(
+            feed_hit(&mut encounter, avoided(9_000, Some(scarecrow()))),
+            Observed::Avoided
+        );
+        assert_eq!(
+            encounter.runs().deadline_ms(),
+            Some(15_000),
+            "ten seconds after the last hit that landed"
+        );
+
+        assert!(encounter.advance(15_000));
+        let run = encounter.dummy_run(15_000).unwrap();
+        assert_eq!(
+            (run.state, run.elapsed_s, run.dps),
+            (dummy::RunState::Cancelled, 3.0, 100.0)
+        );
+        let snapshot = encounter.snapshot(0);
+        let player = &snapshot.players[0];
+        assert_eq!(
+            (player.damage, player.hits, player.evaded_hits),
+            (300, 2, 1)
+        );
+        assert_eq!(snapshot.duration_ms, 3_000);
+    }
+
+    #[test]
+    fn heal_counts_in_the_encounter_under_way_and_lists_a_healer_without_damage() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        assert!(
+            !encounter.heal(&healer(), 500, false, 900),
+            "no encounter to count it in"
+        );
+        feed(&mut encounter, 1_000, 100);
+        assert!(encounter.heal(&healer(), 400, false, 2_000));
+        assert!(encounter.heal(&healer(), 200, false, 3_000));
+
+        let snapshot = encounter.snapshot(0);
+        assert_eq!(snapshot.duration_ms, 0, "a heal is no hit of the fight");
+        let rows: Vec<(&str, u64, u64, f64)> = snapshot
+            .players
+            .iter()
+            .map(|row| (row.player.name.as_str(), row.damage, row.healing, row.hps))
+            .collect();
+        assert_eq!(rows, [("Neha", 100, 0, 0.0), ("Rin", 0, 600, 600.0)]);
+    }
+
+    #[test]
+    fn heal_neither_keeps_an_encounter_open_nor_changes_one_that_ended() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+        assert!(encounter.heal(&healer(), 600, false, 50_000));
+        assert!(!encounter.heal(&healer(), 600, false, 1_000 + IDLE_MS));
+        assert_eq!(feed(&mut encounter, 1_000 + IDLE_MS, 7), Observed::Fresh);
+        assert_eq!(
+            encounter.snapshot(0).players.len(),
+            1,
+            "the healer went too"
+        );
+
+        assert!(encounter.end());
+        assert!(!encounter.heal(&healer(), 600, false, 1_500 + IDLE_MS));
+        assert_eq!(encounter.snapshot(0).players.len(), 1);
+    }
+
+    #[test]
+    fn dummy_run_counts_the_heals_of_the_local_player_only() {
+        let mut encounter = Encounter::new(EncounterOrigin::Replay);
+        feed_hit(&mut encounter, on_scarecrow(2_000, 150));
+        let local = hit(0, 0).source;
+
+        assert!(!encounter.heal(&healer(), 600, false, 3_000));
+        assert!(encounter.heal(&local, 250, true, 3_000));
+        assert_eq!(
+            encounter.runs().deadline_ms(),
+            Some(12_000),
+            "a heal is no hit of the run"
+        );
+
+        let snapshot = encounter.snapshot(0);
+        assert_eq!(snapshot.players.len(), 1);
+        assert_eq!(snapshot.players[0].healing, 250);
+    }
+
+    #[test]
+    fn boss_is_told_with_the_dungeon_and_difficulty_the_catalog_places_it_in() {
+        let told = |npc_code| {
+            let boss = Boss {
+                npc_code,
+                ..boss(AULDOR, "Divine Auldor")
+            };
+            serde_json::to_value(boss).unwrap()
+        };
+
+        assert_eq!(
+            told(AULDOR_CODE),
+            serde_json::json!({
+                "id": AULDOR,
+                "name": "Divine Auldor",
+                "hp": 1_000,
+                "max_hp": 1_000,
+                "stagger": null,
+                "dungeon": "Urugugu Canyon",
+                "difficulty": "Conquest (Hard)",
+            })
+        );
+        let no_difficulty = told(2_301_207);
+        assert_eq!(
+            no_difficulty["dungeon"],
+            "Corroded Decontamination Facility"
+        );
+        assert!(no_difficulty["difficulty"].is_null());
+        let unknown = told(1);
+        assert!(unknown["dungeon"].is_null() && unknown["difficulty"].is_null());
+        assert!(unknown.get("npc_code").is_none() && unknown.get("dummy").is_none());
     }
 }

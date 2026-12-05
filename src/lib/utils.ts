@@ -7,6 +7,7 @@ import { tick } from "svelte";
 
 import { checkBetaUpdate, writeLog } from "./api";
 import { aion2ClassById } from "./neha/classes";
+import { nehaFeatures } from "./neha/features";
 import { addToast } from "./components/Toaster.svelte";
 import { screenshot, settings, updateInfo } from "./stores.svelte";
 import { screenshotError, screenshotSuccess } from "./utils/toasts";
@@ -36,7 +37,7 @@ function expandScreenshotBounds(div: HTMLElement) {
 }
 
 export async function takeScreenshot(div?: HTMLElement) {
-  if (!div) {
+  if (!div || !nehaFeatures.screenshot) {
     return;
   }
 
@@ -67,6 +68,8 @@ export async function takeScreenshot(div?: HTMLElement) {
 }
 
 export async function checkForUpdate(isBeta = false) {
+  if (!nehaFeatures.appUpdate) return false;
+
   try {
     if (isBeta) {
       const manifest = await checkBetaUpdate();

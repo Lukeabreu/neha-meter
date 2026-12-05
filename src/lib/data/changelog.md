@@ -1,5 +1,37 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.5
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### NEW
+
+- skill table: new Perfect, Double and Parried columns show how many of a skill's direct hits were perfect, dealt double damage, or were parried or blocked by the target; hover a value for the count
+- skill table: Multi-hit, Extra hits and DoT columns can be turned on in the settings, and the Hits value shows DoT ticks and evaded hits when you hover it
+- player list: a Perfect column next to Crit, and Double and HPS columns that can be turned on in the settings; HPS stays hidden when nobody healed
+- mini meter: the player info can show crit / perfect / double instead of the damage share
+- class colours now default to the ones the game uses on its party frames; a colour you picked yourself stays, and names and numbers on the bars have a dark edge so they stay readable on the brighter colours
+- the DPS and damage share numbers now glide to each new value instead of jumping between hits; sorting and bars still follow the exact numbers
+- Training Scarecrow runs: your first hit on a Training Scarecrow starts a timed run of 1, 2, 3 or 5 minutes, or without a limit. The meter and the mini meter show the time with a progress bar, your DPS and your pace against your best run, and at the end the change against your best and your previous run, a New best mark, and whether the run was clean or another player buffed you. Give a run a label in the meter, open the panel before a run from the meter menu (Scarecrow), and choose the length or turn the runs off in the settings under Meter, Scarecrow runs
+- the boss bar shows the dungeon and the difficulty next to the boss name when the meter knows them, and so does the log header
+- a healer who dealt no damage now has a row in the player list and the mini meter: the damage columns show a dash, the HPS column shows by itself for them, and they stay out of the damage share
+- Past Encounters now lists your saved fights: boss fights and Training Scarecrow runs are saved automatically, fights on regular monsters are not. Each row shows the boss with its dungeon and difficulty, the result (Kill, or Wipe with the health the boss had left), the party, your DPS, the duration and the date, and a star to mark a favorite. Filter by all fights, bosses only or training dummy, kills, favorites, boss, character or a name search; the list says how many fights Minimum Encounter Duration and Show Raids Only hide. Opening a fight shows the same damage table and skill breakdown as the meter, and Open Recent Log in the meter opens the newest saved fight
+- the "no game connection" notice in the meter now shows only while the meter really sees no AION 2 connection, sits above the player rows instead of over them, and the message about an unknown character now says it is known after the next map load
+
+#### BUG FIXES
+
+- the settings for the support buff columns, which had nothing to show, are replaced by the new ones
+- the meter no longer writes "Command not found" errors to the log for personal best, window blur and start with Windows, which are not available yet
+- with other players shown, the boss, monsters and summons no longer get a row of their own in the player list
+- the Stats page, the update check, the screenshot button and the ping booster compatibility setting are hidden for now: none of them had anything behind it yet, and each one only led to an error or an empty page
+
+---
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.4
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">

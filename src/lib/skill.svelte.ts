@@ -1,6 +1,7 @@
 import { abbreviateNumberSplit, customRound } from "#lib/utils.ts";
 
 import type { EntityState } from "./entity.svelte";
+import { directHits, outcomeRate } from "./neha/outcomes";
 import { settings } from "./stores.svelte";
 import type { Skill } from "./types";
 
@@ -82,6 +83,13 @@ export class SkillState {
     }
     return "0";
   });
+  outcomes = $derived(this.skill.neha?.outcomes);
+  directHits = $derived(directHits(this.skill.hits, this.outcomes));
+  perfectRate = $derived(outcomeRate(this.outcomes?.perfect_hits, this.skill.hits, this.outcomes));
+  doubleRate = $derived(outcomeRate(this.outcomes?.double_hits, this.skill.hits, this.outcomes));
+  parriedRate = $derived(outcomeRate(this.outcomes?.parried_hits, this.skill.hits, this.outcomes));
+  multiRate = $derived(outcomeRate(this.outcomes?.multi_hits, this.skill.hits, this.outcomes));
+
   averagePerCast = $derived(this.skill.casts > 0 ? this.skill.totalDamage / this.skill.casts : 0);
   skillInterrupts = $derived.by(() => {
     const intr = this.skill.interrupts;

@@ -91,6 +91,17 @@
       .filter((e) => e.damageStats.damageDealt > 0 && e.entityType === EntityType.PLAYER && e.classId !== 0)
       .sort((a, b) => b.damageStats.damageDealt - a.damageStats.damageDealt)
   );
+  // A saved fight carries the totals of the fight and no series over time, buffs or boss rows;
+  // a tab or a card with nothing behind it stays out.
+  let hasCharts = $derived(
+    chartablePlayers.some((entity) =>
+      [...entity.damageStats.dpsAverage, ...entity.damageStats.dpsRolling10sAvg].some((value) => value > 0)
+    )
+  );
+  let hasBuffs = $derived(
+    Object.keys(encounter.encounterDamageStats.buffs).length > 0 ||
+      Object.keys(encounter.encounterDamageStats.debuffs).length > 0
+  );
   let bossHpLogs = $derived(Object.entries(encounter.encounterDamageStats.bossHpLog || {}));
   let legendNames = $derived(getLegendNames(chartablePlayers));
   let buffChartLegend = $derived(enc.parties.map((_, i) => "Party " + (i + 1)));
@@ -264,15 +275,19 @@
         class:hidden={screenshot.state}
       >
         {@render logTab(MeterTab.DAMAGE, "Damage")}
-        {@render logTab(MeterTab.PARTY_BUFFS, "Party Buffs")}
-        {@render logTab(MeterTab.SELF_BUFFS, "Self Buffs")}
+        {#if hasBuffs}
+          {@render logTab(MeterTab.PARTY_BUFFS, "Party Buffs")}
+          {@render logTab(MeterTab.SELF_BUFFS, "Self Buffs")}
+        {/if}
         {#if encounter.encounterDamageStats.totalShielding > 0}
           {@render logTab(MeterTab.SHIELDS, "Shields")}
         {/if}
         {#if encounter.encounterDamageStats.totalDamageTaken > 0}
           {@render logTab(MeterTab.TANK, "Tanked")}
         {/if}
-        {@render logTab(MeterTab.BOSS, "Bosses")}
+        {#if enc.bosses.length > 0}
+          {@render logTab(MeterTab.BOSS, "Bosses")}
+        {/if}
         <LogQuickControls bind:encounter {screenshotDiv} />
         <LogQuickSettings />
       </div>
@@ -337,12 +352,12 @@
   {/if}
 
   <!-- Opener skills -->
-  {#if chartType === ChartType.SKILL_LOG && player && player.entityType === EntityType.PLAYER}
+  {#if hasSkillDetails && chartType === ChartType.SKILL_LOG && player && player.entityType === EntityType.PLAYER}
     <OpenerSkills skills={player.skills} />
   {/if}
 
   <!-- Charts -->
-  {#if player?.entityType !== EntityType.ESTHER}
+  {#if hasCharts && player?.entityType !== EntityType.ESTHER}
     <Card class="mt-4">
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="bg-black/10 px-3 py-2 font-medium">Charts</div>

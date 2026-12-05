@@ -14,10 +14,8 @@ export interface DisplayFlags {
   critDmg: boolean;
   frontAtk: boolean;
   backAtk: boolean;
-  percentBuffBySup: boolean;
-  percentIdentityBySup: boolean;
-  percentBrand: boolean;
-  percentHatBySup: boolean;
+  perfectRate: boolean;
+  doubleRate: boolean;
   supportContrib: boolean;
   rdpsContrib: boolean;
 }
@@ -31,6 +29,10 @@ export interface BreakdownBase extends DisplayFlags {
   interval: boolean;
   hits: boolean;
   hpm: boolean;
+  parriedRate: boolean;
+  multiRate: boolean;
+  extraHits: boolean;
+  dot: boolean;
 }
 
 export interface MeterBreakdown extends BreakdownBase {}
@@ -105,6 +107,7 @@ export interface CommonSettings extends DisplayFlags {
   positionalDmgPercent: boolean;
   stagger: boolean;
   rolledCritRate: boolean;
+  hps: boolean;
 }
 
 export interface MeterSettings extends CommonSettings {
@@ -233,14 +236,13 @@ export const defaultSettings: AppSettings = {
     skillInterrupts: false,
     pinSelfParty: false,
     positionalDmgPercent: true,
-    percentBuffBySup: true,
-    percentIdentityBySup: true,
-    percentBrand: true,
-    percentHatBySup: true,
+    perfectRate: true,
+    doubleRate: false,
     supportContrib: false,
     rdpsContrib: false,
     stagger: true,
     rolledCritRate: false,
+    hps: false,
     breakdown: {
       damage: true,
       ndmg: false,
@@ -263,10 +265,12 @@ export const defaultSettings: AppSettings = {
       interval: true,
       hits: true,
       hpm: true,
-      percentBuffBySup: false,
-      percentIdentityBySup: false,
-      percentBrand: false,
-      percentHatBySup: false,
+      perfectRate: true,
+      doubleRate: true,
+      parriedRate: true,
+      multiRate: false,
+      extraHits: false,
+      dot: false,
       supportContrib: false,
       rdpsContrib: false
     }
@@ -300,14 +304,13 @@ export const defaultSettings: AppSettings = {
     skillInterrupts: true,
     minEncounterDuration: 30,
     positionalDmgPercent: true,
-    percentBuffBySup: true,
-    percentIdentityBySup: true,
-    percentHatBySup: true,
-    percentBrand: true,
+    perfectRate: true,
+    doubleRate: false,
     supportContrib: false,
     rdpsContrib: true,
     stagger: true,
     rolledCritRate: false,
+    hps: false,
     breakdown: {
       damage: true,
       ndmg: false,
@@ -331,10 +334,12 @@ export const defaultSettings: AppSettings = {
       interval: true,
       hits: true,
       hpm: true,
-      percentBuffBySup: false,
-      percentIdentityBySup: false,
-      percentBrand: false,
-      percentHatBySup: false,
+      perfectRate: true,
+      doubleRate: true,
+      parriedRate: true,
+      multiRate: false,
+      extraHits: false,
+      dot: false,
       supportContrib: false,
       rdpsContrib: false
     }

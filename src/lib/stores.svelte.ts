@@ -7,9 +7,9 @@ import { SvelteSet } from "svelte/reactivity";
 import { readable } from "svelte/store";
 
 import { saveSettings } from "./api";
-import { defaultAion2ClassColors } from "./neha/classes";
+import { defaultAion2ClassColors, migrateClassColors } from "./neha/classes";
+import type { FightKind, FightSort } from "./neha/fights";
 import { defaultSettings, mergeSettings, mergeWithDefaultSettings, type AppSettings } from "./settings";
-import type { NinevehConnectionInfo } from "./types";
 
 export { defaultSettings, mergeSettings, mergeWithDefaultSettings };
 
@@ -44,7 +44,7 @@ class Settings {
         this.lockUpdate = true;
         if (classColors) {
           try {
-            const colors = JSON.parse(classColors);
+            const colors = migrateClassColors(JSON.parse(classColors));
             for (const [key, value] of Object.entries(colors)) {
               if (typeof value === "string" && Object.hasOwn(this.classColors, key)) {
                 this.classColors[key] = value;
@@ -95,6 +95,10 @@ class Settings {
         this.app.meter.stagger = true;
         localStorage.setItem("deathsStaggerOffered", "1");
       }
+      // "buff" was the support buff summary of the mini meter, which is gone.
+      if (this.app.mini.info === "buff") {
+        this.app.mini.info = "damage";
+      }
       updateClassColors(localStorage.getItem("classColors"));
       updateSyncSettings(localStorage.getItem("syncSettings"));
       updateVersion(localStorage.getItem("version"));
@@ -134,33 +138,40 @@ class Settings {
   }
 }
 
-export type sortColumns = "id" | "my_dps" | "duration" | "my_ndps";
+export type sortColumns = FightSort;
 export type sortOrder = "asc" | "desc";
+
+const ALL_CHARACTERS_KEY = "logsAllCharacters";
 
 export class EncounterFilter {
   search = $state("");
   page = $state(1);
+  kind: FightKind = $state("all");
   bosses = $state(new SvelteSet<string>());
-  encounters = $state(new SvelteSet<string>());
   favorite = $state(false);
   cleared = $state(false);
-  difficulty = $state("");
   sort: sortColumns = $state("id");
   order: sortOrder = $state("desc");
-  localPlayer = $state("");
+  /** Fights of every character instead of the one being played; kept between sessions. */
+  allCharacters = $state(browser && localStorage.getItem(ALL_CHARACTERS_KEY) === "1");
   minDuration = $derived(settings.app.logs.minEncounterDuration);
+  /** Boss names seen in the lists loaded so far, for the boss filter to offer. */
+  knownBosses = new SvelteSet<string>();
+
+  setAllCharacters(all: boolean) {
+    this.allCharacters = all;
+    if (browser) localStorage.setItem(ALL_CHARACTERS_KEY, all ? "1" : "0");
+  }
 
   reset() {
     this.search = "";
     this.page = 1;
+    this.kind = "all";
     this.bosses = new SvelteSet();
-    this.encounters = new SvelteSet();
     this.favorite = false;
     this.cleared = false;
-    this.difficulty = "";
     this.sort = "id";
     this.order = "desc";
-    this.localPlayer = "";
   }
 }
 
@@ -185,6 +196,7 @@ export class Misc {
   missingInfo = $state(false);
   clickthrough = $state(false);
   modifyingShortcuts = $state(false);
+  dummyPanel = $state(false);
 }
 
 export class SyncProgress {
@@ -204,10 +216,6 @@ export class UpdateInfo {
   available = $state(false);
   isBeta = $state(false);
   manifest: Update | { body?: string } | undefined = $state(undefined);
-}
-
-export class Nineveh {
-  connections: NinevehConnectionInfo[] = $state([]);
 }
 
 export const settings = new Settings();
@@ -230,7 +238,6 @@ export const screenshot = (() => {
   };
 })();
 export const updateInfo = new UpdateInfo();
-export const nineveh = new Nineveh();
 
 const md = new MarkdownIt({
   html: true

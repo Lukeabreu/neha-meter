@@ -7,7 +7,36 @@ import {
 } from "#lib/types.ts";
 import { unknownAion2Class } from "./classes";
 import { skillIconFile } from "./skillIcons";
-import type { NehaBoss, NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
+import type {
+  NehaBoss,
+  NehaHitOutcomes,
+  NehaPlayerSnapshot,
+  NehaSavedFight,
+  NehaSkillSnapshot,
+  NehaSnapshot
+} from "./types";
+
+const outcomeKeys = [
+  "perfect_hits",
+  "double_hits",
+  "parried_hits",
+  "evaded_hits",
+  "multi_hits",
+  "extra_hits",
+  "extra_damage",
+  "dot_hits",
+  "dot_damage"
+] as const satisfies readonly (keyof NehaHitOutcomes)[];
+
+// A counter the backend left out stays absent, so the tables can tell "not sent" from zero.
+function hitOutcomes(source: NehaHitOutcomes): NehaHitOutcomes {
+  const outcomes: NehaHitOutcomes = {};
+  for (const key of outcomeKeys) {
+    const value = source[key];
+    if (value != null) outcomes[key] = value;
+  }
+  return outcomes;
+}
 
 function skillStats(player: NehaPlayerSnapshot): SkillStats {
   return {
@@ -52,7 +81,8 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
     rdpsDamageReceivedSupport: 0,
     neha: {
       guaranteedCrits: skill.guaranteed_critical_hits ?? 0,
-      averageIntervalMs: skill.average_interval_ms ?? null
+      averageIntervalMs: skill.average_interval_ms ?? null,
+      outcomes: hitOutcomes(skill)
     }
   };
 }
@@ -88,7 +118,10 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
     neha: {
       guaranteedCrits: player.guaranteed_critical_hits ?? 0,
       rolledCritRate: player.rolled_crit_rate ?? null,
-      stagger: null
+      stagger: null,
+      outcomes: hitOutcomes(player),
+      healing: player.healing ?? undefined,
+      hps: player.hps ?? undefined
     }
   };
 }
@@ -103,7 +136,13 @@ function convertBoss(boss: NehaBoss, snapshot: NehaSnapshot): Entity {
     currentHp: boss.hp,
     maxHp: boss.max_hp,
     isDead: boss.hp === 0,
-    neha: { guaranteedCrits: 0, rolledCritRate: null, stagger: boss.stagger ?? null }
+    neha: {
+      guaranteedCrits: 0,
+      rolledCritRate: null,
+      stagger: boss.stagger ?? null,
+      dungeon: boss.dungeon ?? undefined,
+      difficulty: boss.difficulty ?? undefined
+    }
   };
 }
 
@@ -191,13 +230,41 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
     cleared: snapshot.cleared,
     bossOnlyDamage: true,
     neha: {
+      origin: snapshot.origin,
       ended: snapshot.ended,
       dummy: snapshot.dummy ?? false,
       bossPace: snapshot.boss_pace ?? null,
       timeToKillMs: snapshot.time_to_kill_ms,
       enrage: snapshot.enrage ?? null,
       capture: snapshot.capture ?? null,
-      map: snapshot.map ?? null
+      map: snapshot.map ?? null,
+      dummyRun: snapshot.dummy_run ?? null
+    }
+  };
+}
+
+/** A stored fight as the encounter the log tables read; what the store says wins over its snapshot. */
+export function toSavedEncounter(saved: NehaSavedFight): Encounter {
+  const encounter = toUpstreamEncounter(saved.snapshot);
+  const fightStart = saved.fightStart ?? encounter.fightStart;
+  const duration = saved.duration ?? encounter.duration;
+  return {
+    ...encounter,
+    fightStart,
+    duration,
+    lastCombatPacket: fightStart + duration,
+    favorite: saved.favorite ?? false,
+    cleared: saved.cleared ?? encounter.cleared,
+    bossOnlyDamage: saved.bossOnlyDamage ?? encounter.bossOnlyDamage,
+    neha: {
+      ...encounter.neha!,
+      ended: true,
+      dummy: saved.dummy ?? encounter.neha!.dummy,
+      // A run that is over has no pace or countdown left to show.
+      bossPace: null,
+      timeToKillMs: null,
+      enrage: null,
+      bossHpPct: saved.bossHpPct ?? null
     }
   };
 }

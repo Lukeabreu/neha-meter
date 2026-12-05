@@ -10,6 +10,7 @@
     stopNineveh
   } from "#lib/api.ts";
   import { addToast } from "#lib/components/Toaster.svelte";
+  import { nehaFeatures } from "#lib/neha/features.ts";
   import { settings } from "#lib/stores.svelte.ts";
   import { networkSettingsChanged } from "#lib/utils/toasts.ts";
   import { createDialog, createRadioGroup, createSlider, melt } from "@melt-ui/svelte";
@@ -21,6 +22,7 @@
   import CaptureDiagnostics from "./CaptureDiagnostics.svelte";
   import ClassColors from "./ClassColors.svelte";
   import DatabaseInfo from "./DatabaseInfo.svelte";
+  import ScarecrowRuns from "./ScarecrowRuns.svelte";
   import Shortcuts from "./Shortcuts.svelte";
 
   let currentTab = $state("General");
@@ -50,8 +52,8 @@
       label: "Damage %"
     },
     {
-      value: "buff",
-      label: "Support Buff Summary (Buff/Brand/Identity)"
+      value: "outcomes",
+      label: "Hit Summary (Crit/Perfect/Double %)"
     }
   ];
 
@@ -353,7 +355,7 @@
           "general",
           "showRaidsOnly",
           "Show Raids Only",
-          "Only show raids in recent encounters (bosses with valid difficulty). Logs from cube, paradise, etc. will be hidden."
+          "Leave Training Scarecrow runs out of Past Encounters; they stay under its Training dummy filter. The list says how many fights this hides."
         )}
         <label class="flex items-center gap-2">
           <input
@@ -391,7 +393,7 @@
           "Enable Experimental Features",
           "Enables experimental features that may not be fully complete or stable."
         )}
-        <div class="w-fit">
+        <div class="w-fit" class:hidden={!nehaFeatures.captureDriver}>
           <label class="flex items-center gap-2">
             <input
               type="checkbox"
@@ -507,6 +509,12 @@
           "Unbuffed/Buffed DPS",
           "Pseudo rDPS from in-game Combat Analyzer. Shows damage per second without support buffs"
         )}
+        {@render settingOption(
+          "logs",
+          "hps",
+          "HPS",
+          "Show the healing per second done to players. Hidden when nobody healed"
+        )}
         {@render settingOption("logs", "critRate", "Crit Rate", "Show the critical strike rate")}
         {@render settingOption(
           "logs",
@@ -515,6 +523,18 @@
           "Show the crit rate over hits that could miss the crit, leaving out skills that always crit. Hover the value for the raw rate"
         )}
         {@render settingOption("logs", "critDmg", "Crit Damage", "Show percentage of damage that crit")}
+        {@render settingOption(
+          "logs",
+          "perfectRate",
+          "Perfect %",
+          "Show the percentage of direct hits that were perfect"
+        )}
+        {@render settingOption(
+          "logs",
+          "doubleRate",
+          "Double %",
+          "Show the percentage of direct hits that dealt double damage"
+        )}
         {@render settingOption("logs", "frontAtk", "Front Attack", "Show the front attack percentage")}
         {@render settingOption("logs", "backAtk", "Back Attack", "Show the back attack percentage")}
         {@render settingOption(
@@ -522,30 +542,6 @@
           "positionalDmgPercent",
           "Positional Damage %",
           "Show front/back attack percentage as % of total damage"
-        )}
-        {@render settingOption(
-          "logs",
-          "percentBuffBySup",
-          "Support Buff %",
-          "Show the percentage of damage buffed by support attack power buff"
-        )}
-        {@render settingOption(
-          "logs",
-          "percentBrand",
-          "Support Brand %",
-          "Show the percentage of damage buffed by support's brand skill (e.g. Bard's Sound Shock)"
-        )}
-        {@render settingOption(
-          "logs",
-          "percentIdentityBySup",
-          "Support Identity %",
-          "Show the percentage of damage buffed by support identity"
-        )}
-        {@render settingOption(
-          "logs",
-          "percentHatBySup",
-          "Support Hyper %",
-          "Show the percentage of damage buffed by support hyper awakening skill (T Skill)"
         )}
         {@render settingOption("logs", "stagger", "Stagger", "Show the total stagger damage dealt")}
         {@render settingOption("logs", "counters", "Counters", "Show the number of counters hit")}
@@ -560,13 +556,6 @@
         {@render settingOption("logs", "damage", "Skill Damage", "Show the total damage dealt by the skill", true)}
         {@render settingOption(
           "logs",
-          "unbuffedDamage",
-          "Skill Unbuffed Damage",
-          "Pseudo rDPS from in-game Combat Analyzer. Show the total damage dealt by the skill without support buffs.",
-          true
-        )}
-        {@render settingOption(
-          "logs",
           "damagePercent",
           "Skill Damage %",
           "Show the damage percentage of the skill relative to all skills",
@@ -578,13 +567,6 @@
           "ndps",
           "Skill nDMG / nDPS",
           "Neutral Damage and Neutral DPS per skill (self damage with incoming buffs removed)",
-          true
-        )}
-        {@render settingOption(
-          "logs",
-          "unbuffedDps",
-          "Skill Unbuffed DPS",
-          "Pseudo rDPS from in-game Combat Analyzer. Show the dps of the skill without support buffs.",
           true
         )}
         {@render settingOption(
@@ -610,6 +592,20 @@
         )}
         {@render settingOption(
           "logs",
+          "perfectRate",
+          "Skill Perfect %",
+          "Show the percentage of the skill's direct hits that were perfect",
+          true
+        )}
+        {@render settingOption(
+          "logs",
+          "doubleRate",
+          "Skill Double %",
+          "Show the percentage of the skill's direct hits that dealt double damage",
+          true
+        )}
+        {@render settingOption(
+          "logs",
           "frontAtk",
           "Skill Front Attack",
           "Show the front attack percentage of the skill",
@@ -624,30 +620,16 @@
         )}
         {@render settingOption(
           "logs",
-          "percentBuffBySup",
-          "Support Buff %",
-          "Show the percentage of damage of the skill buffed by support",
+          "parriedRate",
+          "Skill Parried %",
+          "Show the percentage of the skill's direct hits the target parried or blocked",
           true
         )}
         {@render settingOption(
           "logs",
-          "percentBrand",
-          "Support Brand %",
-          "Show the percentage of damage of the skill buffed by support's brand skill (e.g. Bard's Sound Shock)",
-          true
-        )}
-        {@render settingOption(
-          "logs",
-          "percentIdentityBySup",
-          "Support Identity %",
-          "Show the percentage of damage of the skill buffed by support identity",
-          true
-        )}
-        {@render settingOption(
-          "logs",
-          "percentHatBySup",
-          "Support Hyper %",
-          "Show the percentage of damage of the skill buffed by support hyper awakening skill (T Skill)",
+          "multiRate",
+          "Skill Multi-hit %",
+          "Show the percentage of the skill's direct hits that carried extra hits",
           true
         )}
         {@render settingOption(
@@ -662,6 +644,20 @@
           "maxDamage",
           "Skill Max Damage",
           "Show the maximum damage dealt by the skill",
+          true
+        )}
+        {@render settingOption(
+          "logs",
+          "extraHits",
+          "Skill Extra Hits",
+          "Show the number of extra hits of the skill and their damage",
+          true
+        )}
+        {@render settingOption(
+          "logs",
+          "dot",
+          "Skill DoT",
+          "Show the damage over time of the skill and its number of ticks",
           true
         )}
         {@render settingOption(
@@ -695,6 +691,7 @@
         )}
         {@render settingOption("logs", "hpm", "Skill Hits/min", "Show the hits per minute of the skill", true)}
       {:else if currentTab === "Meter"}
+        <ScarecrowRuns />
         {@render settingOption("meter", "bossInfo", "Boss HP Info", "Show boss info in live meter")}
         {@render settingOption(
           "meter",
@@ -814,6 +811,12 @@
           "Unbuffed/Buffed DPS",
           "Pseudo rDPS from in-game Combat Analyzer. Shows damage per second without support buffs"
         )}
+        {@render settingOption(
+          "meter",
+          "hps",
+          "HPS",
+          "Show the healing per second done to players. Hidden when nobody healed"
+        )}
         {@render settingOption("meter", "critRate", "Crit Rate", "Show the critical strike rate")}
         {@render settingOption(
           "meter",
@@ -822,6 +825,18 @@
           "Show the crit rate over hits that could miss the crit, leaving out skills that always crit. Hover the value for the raw rate"
         )}
         {@render settingOption("meter", "critDmg", "Crit Damage", "Show percentage of damage that crit")}
+        {@render settingOption(
+          "meter",
+          "perfectRate",
+          "Perfect %",
+          "Show the percentage of direct hits that were perfect"
+        )}
+        {@render settingOption(
+          "meter",
+          "doubleRate",
+          "Double %",
+          "Show the percentage of direct hits that dealt double damage"
+        )}
         {@render settingOption("meter", "frontAtk", "Front Attack", "Show the front attack percentage")}
         {@render settingOption("meter", "backAtk", "Back Attack", "Show the back attack percentage")}
         {@render settingOption(
@@ -829,30 +844,6 @@
           "positionalDmgPercent",
           "Positional Damage %",
           "Show front/back attack percentage as % of total damage instead of % of hits"
-        )}
-        {@render settingOption(
-          "meter",
-          "percentBuffBySup",
-          "Support Buff %",
-          "Show the percentage of damage buffed by support attack power buff"
-        )}
-        {@render settingOption(
-          "meter",
-          "percentBrand",
-          "Support Brand %",
-          "Show the percentage of damage buffed by support's brand skill (e.g. Bard's Sound Shock)"
-        )}
-        {@render settingOption(
-          "meter",
-          "percentIdentityBySup",
-          "Support Identity %",
-          "Show the percentage of damage buffed by support identity"
-        )}
-        {@render settingOption(
-          "meter",
-          "percentHatBySup",
-          "Support Hyper %",
-          "Show the percentage of damage buffed by support hyper awakening skill"
         )}
         {@render settingOption("meter", "stagger", "Stagger", "Show the total stagger damage dealt")}
         {@render settingOption("meter", "counters", "Counters", "Show the number of counters hit")}
@@ -867,13 +858,6 @@
         {@render settingOption("meter", "damage", "Skill Damage", "Show the total damage dealt by the skill", true)}
         {@render settingOption(
           "meter",
-          "unbuffedDamage",
-          "Skill Unbuffed Damage",
-          "Pseudo rDPS from in-game Combat Analyzer. Show the total damage dealt by the skill without support buffs.",
-          true
-        )}
-        {@render settingOption(
-          "meter",
           "damagePercent",
           "Skill Damage %",
           "Show the damage percentage of the skill relative to all skills",
@@ -885,13 +869,6 @@
           "ndps",
           "Skill nDMG / nDPS",
           "Neutral Damage and Neutral DPS per skill (self damage with incoming buffs removed)",
-          true
-        )}
-        {@render settingOption(
-          "meter",
-          "unbuffedDps",
-          "Skill Unbuffed DPS",
-          "Pseudo rDPS from in-game Combat Analyzer. Show the dps of the skill without support buffs.",
           true
         )}
         {@render settingOption(
@@ -910,6 +887,20 @@
         )}
         {@render settingOption(
           "meter",
+          "perfectRate",
+          "Skill Perfect %",
+          "Show the percentage of the skill's direct hits that were perfect",
+          true
+        )}
+        {@render settingOption(
+          "meter",
+          "doubleRate",
+          "Skill Double %",
+          "Show the percentage of the skill's direct hits that dealt double damage",
+          true
+        )}
+        {@render settingOption(
+          "meter",
           "frontAtk",
           "Skill Front Attack",
           "Show the front attack percentage of the skill",
@@ -924,30 +915,16 @@
         )}
         {@render settingOption(
           "meter",
-          "percentBuffBySup",
-          "Support Buff %",
-          "Show the percentage of damage of the skill buffed by support",
+          "parriedRate",
+          "Skill Parried %",
+          "Show the percentage of the skill's direct hits the target parried or blocked",
           true
         )}
         {@render settingOption(
           "meter",
-          "percentBrand",
-          "Support Brand %",
-          "Show the percentage of damage of the skill buffed by support's brand skill (e.g. Bard's Sound Shock)",
-          true
-        )}
-        {@render settingOption(
-          "meter",
-          "percentIdentityBySup",
-          "Support Identity %",
-          "Show the percentage of damage of the skill buffed by support identity",
-          true
-        )}
-        {@render settingOption(
-          "meter",
-          "percentHatBySup",
-          "Support Hyper %",
-          "Show the percentage of damage of the skill buffed by support hyper awakening skill (T Skill)",
+          "multiRate",
+          "Skill Multi-hit %",
+          "Show the percentage of the skill's direct hits that carried extra hits",
           true
         )}
         {@render settingOption(
@@ -962,6 +939,20 @@
           "maxDamage",
           "Skill Max Damage",
           "Show the maximum damage dealt by the skill",
+          true
+        )}
+        {@render settingOption(
+          "meter",
+          "extraHits",
+          "Skill Extra Hits",
+          "Show the number of extra hits of the skill and their damage",
+          true
+        )}
+        {@render settingOption(
+          "meter",
+          "dot",
+          "Skill DoT",
+          "Show the damage over time of the skill and its number of ticks",
           true
         )}
         {@render settingOption(

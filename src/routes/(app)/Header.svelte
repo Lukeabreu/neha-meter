@@ -82,7 +82,9 @@
       <div class="mx-4 mb-2 h-px bg-neutral-700"></div>
       <div class="grid gap-1 px-2">
         {@render route("Past Encounters", "/logs")}
-        {@render route("Stats", "/statistics")}
+        {#if nehaFeatures.statistics}
+          {@render route("Stats", "/statistics")}
+        {/if}
         {#if nehaFeatures.logUpload}
           {@render route("Uploading", "/upload")}
         {/if}
@@ -99,7 +101,7 @@
           version {version}
         </div>
       {/if}
-      {#if !updateInfo.available}
+      {#if nehaFeatures.appUpdate && !updateInfo.available}
         <button
           class="group absolute right-4 bottom-3.5"
           onclick={async () => {
@@ -121,7 +123,7 @@
             />
           </QuickTooltip>
         </button>
-      {:else}
+      {:else if nehaFeatures.appUpdate}
         <button
           class="group absolute right-4 bottom-3.5"
           onclick={async () => {

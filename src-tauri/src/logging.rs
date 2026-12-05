@@ -1,4 +1,4 @@
-use std::{panic, process::Command};
+use std::{panic, path::Path, process::Command};
 
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow, plugin::TauriPlugin};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
@@ -91,6 +91,11 @@ pub fn open_log_dir(app: &AppHandle) {
             return;
         }
     };
+    open_dir(&dir);
+}
+
+/// Shows `dir` in the file manager of the system.
+pub fn open_dir(dir: &Path) {
     let opener = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -98,7 +103,7 @@ pub fn open_log_dir(app: &AppHandle) {
     } else {
         "xdg-open"
     };
-    if let Err(error) = Command::new(opener).arg(&dir).spawn() {
+    if let Err(error) = Command::new(opener).arg(dir).spawn() {
         log::warn!("opening {} with {opener} failed: {error}", dir.display());
     }
 }

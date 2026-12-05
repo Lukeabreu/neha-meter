@@ -14,11 +14,13 @@
     IconRefresh,
     IconSave,
     IconSettings,
+    IconSwords,
     IconTriangleAlert,
     IconUndo
   } from "#lib/icons.ts";
   import { misc, screenshot, settings } from "#lib/stores.svelte.js";
   import { EntityType } from "#lib/types.ts";
+  import { EasedNumber } from "#lib/utils/eased.svelte.ts";
   import { abbreviateNumber, takeScreenshot, timestampToMinutesAndSeconds } from "#lib/utils.ts";
   import { createDropdownMenu, melt } from "@melt-ui/svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -43,6 +45,12 @@
       return timestampToMinutesAndSeconds(enc.duration, false, false, true);
     }
   });
+
+  const shownDps = new EasedNumber(
+    () => enc.dps,
+    1,
+    () => settings.app.general.lowPerformanceMode || (enc.encounter?.neha?.ended ?? false)
+  );
 
   const enrageClass = { good: "text-lime-400", bad: "text-red-300", unknown: "text-neutral-300" };
 
@@ -88,7 +96,7 @@
           abbreviateNumber(enc.totalDamageDealt),
           enc.totalDamageDealt.toLocaleString()
         )}
-        {@render dataInfo("T. DPS", "Total DPS", abbreviateNumber(enc.dps), Math.round(enc.dps).toLocaleString())}
+        {@render dataInfo("T. DPS", "Total DPS", abbreviateNumber(shownDps.current), Math.round(enc.dps).toLocaleString())}
         {#if enc.bossPace && showPace.current}
           {@render dataInfo(
             "B. DPS",
@@ -122,7 +130,7 @@
             </QuickTooltip>
           </button>
         {/if}
-        {#if showTwo.current}
+        {#if showTwo.current && nehaFeatures.screenshot}
           <button class="group" onclick={() => takeScreenshot(screenshotDiv)}>
             <QuickTooltip tooltip="Take Screenshot">
               <IconCamera class="size-5 group-hover:text-accent-500/80" />
@@ -190,7 +198,7 @@
         <IconUndo class="size-5 group-hover:text-accent-500/80" />
       </button>
     {/if}
-    {#if !showTwo.current}
+    {#if !showTwo.current && nehaFeatures.screenshot}
       <button
         use:melt={$item}
         class="group flex items-center justify-between gap-2"
@@ -228,6 +236,16 @@
       <p class="group-hover:text-accent-500/80">Save</p>
       <IconSave class="size-5 group-hover:text-accent-500/80" />
     </button>
+    <QuickTooltip tooltip="Timed runs on a Training Scarecrow: set a label and see your best and last run" delay={300}>
+      <button
+        use:melt={$item}
+        class="group flex w-full items-center justify-between gap-2"
+        onclick={() => (misc.dummyPanel = !misc.dummyPanel)}
+      >
+        <p class="group-hover:text-accent-500/80 {misc.dummyPanel ? 'text-accent-500/80' : ''}">Scarecrow</p>
+        <IconSwords class="size-5 group-hover:text-accent-500/80 {misc.dummyPanel ? 'text-accent-500/80' : ''}" />
+      </button>
+    </QuickTooltip>
     <QuickTooltip tooltip="click icon in system tray to disable" delay={300}>
       <button
         use:melt={$item}
