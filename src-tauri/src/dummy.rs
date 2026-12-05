@@ -66,6 +66,18 @@ pub enum RunState {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelReason {
+    /// The hits of a timed run stopped before its time was up.
+    Idle,
+    /// A run without a limit ended before it was long enough to tell a pace.
+    TooShort,
+    MapChange,
+    /// Runs were switched off while this one was under way.
+    TurnedOff,
+}
+
 /// What the windows are told about the run on screen.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunView {
@@ -88,6 +100,11 @@ pub struct RunView {
     /// The runs this one is compared with, as they stood before it.
     pub best_dps: Option<f64>,
     pub last_dps: Option<f64>,
+    /// `None` unless the run was cancelled.
+    pub cancel_reason: Option<CancelReason>,
+    /// The run is kept and compared: false while the character is not known, and in a
+    /// replay or the demo.
+    pub stored: bool,
 }
 
 /// The best and the last run the next run would be compared with.
@@ -152,6 +169,7 @@ struct Run {
     curve: Vec<u64>,
     clean: bool,
     state: RunState,
+    cancel: Option<CancelReason>,
     // Set when the run ends: how long it counts as, and what it was compared with.
     duration_ms: u64,
     compared: Kept,
@@ -228,6 +246,7 @@ pub struct Runs {
     started: u64,
     // A replay has no clock beyond its own times.
     wall_clock: bool,
+    keeps: bool,
 }
 
 impl Runs {
@@ -244,7 +263,15 @@ impl Runs {
             last_direct_ms: None,
             started: 0,
             wall_clock,
+            keeps: true,
         }
+    }
+
+    /// Runs of a replay or of the demo are shown, and neither kept nor compared with the
+    /// user's own.
+    pub fn without_records(mut self) -> Self {
+        self.keeps = false;
+        self
     }
 
     /// Reads the settings and the kept runs from `path`, where changes are written from
@@ -293,7 +320,7 @@ impl Runs {
     pub fn set_auto(&mut self, auto: bool) -> bool {
         self.settings.auto = auto;
         self.save();
-        !auto && self.abandon()
+        !auto && self.abandon(CancelReason::TurnedOff)
     }
 
     /// The length of the runs that start from now on; `None` for no limit.
@@ -335,7 +362,9 @@ impl Runs {
     }
 
     fn kept(&self, character: Option<&str>, length_s: Option<u32>) -> Option<&Kept> {
-        self.kept.get(character?)?.get(&length_key(length_s))
+        self.kept
+            .get(character.filter(|_| self.keeps)?)?
+            .get(&length_key(length_s))
     }
 
     pub fn running(&self) -> bool {
@@ -401,6 +430,7 @@ impl Runs {
             curve: Vec::new(),
             clean: !self.outside_buffed,
             state: RunState::Running,
+            cancel: None,
             duration_ms: 0,
             compared: Kept::default(),
             new_best: false,
@@ -449,6 +479,10 @@ impl Runs {
             Some(duration_ms) => self.finish(duration_ms, deadline),
             None => {
                 run.state = RunState::Cancelled;
+                run.cancel = Some(match run.length_ms {
+                    Some(_) => CancelReason::Idle,
+                    None => CancelReason::TooShort,
+                });
                 run.duration_ms = hitting_ms;
                 log::info!(
                     "dummy run {} cancelled: no hit for {:?} after {hitting_ms} ms, damage={}",
@@ -461,21 +495,22 @@ impl Runs {
         Some(deadline)
     }
 
-    /// Cancels the running run, as when the map changes under it. Returns whether one ran.
-    pub fn abandon(&mut self) -> bool {
+    /// Cancels the running run for `reason`. Returns whether one ran.
+    pub fn abandon(&mut self, reason: CancelReason) -> bool {
         let Some(run) = self.running_mut() else {
             return false;
         };
         run.state = RunState::Cancelled;
+        run.cancel = Some(reason);
         run.duration_ms = run.last_hit_ms.saturating_sub(run.started_ms);
-        log::info!("dummy run {} cancelled: given up", run.id);
+        log::info!("dummy run {} cancelled: {reason:?}", run.id);
         true
     }
 
     /// Takes the run off the screen, whatever its state.
     pub fn clear(&mut self) {
-        if self.abandon() {
-            log::info!("dummy run: the meter was cleared under it");
+        if let Some(run) = self.running_mut() {
+            log::info!("dummy run {}: the meter was cleared under it", run.id);
         }
         self.run = None;
     }
@@ -501,6 +536,14 @@ impl Runs {
             curve: run.curve.clone(),
         };
         let run = run.clone();
+        if !self.keeps {
+            log::info!(
+                "dummy run {} finished: dps={:.0}, not kept, this is no live session",
+                run.id,
+                record.dps
+            );
+            return;
+        }
         let Some(character) = run.character.clone() else {
             log::info!(
                 "dummy run {} finished: dps={:.0}, not kept, the character is not known",
@@ -592,6 +635,8 @@ impl Runs {
             new_best: run.new_best,
             best_dps: best.map(|best| best.dps),
             last_dps: last.map(|last| last.dps),
+            cancel_reason: run.cancel,
+            stored: self.keeps && (run.character.is_some() || self.character.is_some()),
         })
     }
 }
@@ -782,6 +827,7 @@ mod tests {
 
         let view = runs.view(0).unwrap();
         assert_eq!(view.state, RunState::Cancelled);
+        assert_eq!(view.cancel_reason, Some(CancelReason::Idle));
         assert_eq!((view.elapsed_s, view.left_s), (4.0, Some(56.0)));
         assert!(!view.new_best);
         assert_eq!(runs.records().last_dps, None, "a cancelled run is not kept");
@@ -822,8 +868,69 @@ mod tests {
         runs.set_length(None).unwrap();
         hit(&mut runs, own(1_000, 900_000));
         runs.advance(60_000);
-        assert_eq!(runs.view(0).unwrap().state, RunState::Cancelled);
+        let view = runs.view(0).unwrap();
+        assert_eq!(view.state, RunState::Cancelled);
+        assert_eq!(view.cancel_reason, Some(CancelReason::TooShort));
         assert_eq!(runs.records().best_dps, None);
+    }
+
+    #[test]
+    fn cancelled_run_tells_why_and_any_other_run_tells_nothing() {
+        let mut runs = runs();
+        hit(&mut runs, own(1_000, 100));
+        assert_eq!(runs.view(0).unwrap().cancel_reason, None);
+        assert!(runs.abandon(CancelReason::MapChange));
+        assert_eq!(
+            runs.view(0).unwrap().cancel_reason,
+            Some(CancelReason::MapChange)
+        );
+
+        hit(&mut runs, own(20_000, 100));
+        assert!(runs.set_auto(false));
+        let off = runs.view(0).unwrap();
+        assert_eq!(off.cancel_reason, Some(CancelReason::TurnedOff));
+        assert_eq!(
+            serde_json::to_value(&off).unwrap()["cancel_reason"],
+            "turned_off"
+        );
+
+        runs.set_auto(true);
+        let finished = steady(&mut runs, 100_000, 60, 500);
+        assert_eq!(finished.state, RunState::Finished);
+        assert_eq!(finished.cancel_reason, None);
+        assert!(finished.stored);
+    }
+
+    #[test]
+    fn run_of_a_replay_is_shown_and_neither_kept_nor_compared_nor_written() {
+        let path = std::env::temp_dir().join(format!(
+            "neha-dummy-replay-{}-{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut live = runs();
+        live.open(path.clone());
+        steady(&mut live, 0, 60, 1_000);
+        let written = std::fs::read(&path).unwrap();
+
+        let mut replay = Runs::new(false, Timing::default()).without_records();
+        replay.set_character("Neha".to_owned());
+        replay.open(path.clone());
+        let view = steady(&mut replay, 500_000, 60, 2_000);
+        assert_eq!(view.state, RunState::Finished);
+        assert!(!view.stored && !view.new_best);
+        assert_eq!((view.best_dps, view.vs_best_pct), (None, None));
+        assert_eq!(replay.records().best_dps, None);
+        assert_eq!(std::fs::read(&path).unwrap(), written);
+
+        // A setting changed in a replay is the user's own and keeps the runs that were there.
+        replay.set_label("later");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["settings"]["label"], "later");
+        assert_eq!(saved["runs"]["Neha"]["60"]["best"]["dps"], 1_000.0);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -916,7 +1023,7 @@ mod tests {
         let mut runs = Runs::new(false, Timing::default());
         let view = steady(&mut runs, 0, 60, 1_000);
         assert_eq!(view.state, RunState::Finished);
-        assert!(!view.new_best);
+        assert!(!view.new_best && !view.stored);
         assert_eq!(runs.records().last_dps, None);
     }
 

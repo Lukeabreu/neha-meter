@@ -15,7 +15,7 @@ use neha_core::{
 };
 use serde::Serialize;
 
-use crate::dummy::{self, Blow, Routed, Runs};
+use crate::dummy::{self, Blow, CancelReason, Routed, Runs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(into = "BossView")]
@@ -147,7 +147,11 @@ pub enum Observed {
     Avoided,
 }
 
+/// Told of an encounter the moment it ends, while it still is as it ended.
+pub type EndListener = Box<dyn FnMut(&Encounter) + Send>;
+
 pub struct Encounter {
+    on_end: Option<EndListener>,
     meter: Meter,
     origin: EncounterOrigin,
     timing: Timing,
@@ -176,6 +180,7 @@ impl Encounter {
 
     pub fn with_timing(origin: EncounterOrigin, timing: Timing) -> Self {
         Self {
+            on_end: None,
             meter: Meter::new(origin),
             origin,
             timing,
@@ -186,7 +191,7 @@ impl Encounter {
             rage: None,
             cleared_at_ms: None,
             run_ended_at_ms: None,
-            runs: Runs::new(origin != EncounterOrigin::Replay, dummy::Timing::default()),
+            runs: runs_of(origin, dummy::Timing::default()),
             healing: 0,
             deaths: HashMap::new(),
             stagger: HashMap::new(),
@@ -199,8 +204,23 @@ impl Encounter {
 
     #[cfg(test)]
     pub fn with_run_timing(mut self, timing: dummy::Timing) -> Self {
-        self.runs = Runs::new(self.origin != EncounterOrigin::Replay, timing);
+        self.runs = runs_of(self.origin, timing);
         self
+    }
+
+    /// `listener` is called at every end from now on: a kill, a try, a run that ended, a
+    /// quiet spell or a change of map.
+    pub fn on_end(&mut self, listener: EndListener) {
+        self.on_end = Some(listener);
+    }
+
+    // What the end shows has to be in place before this is called.
+    fn close(&mut self) {
+        self.ended = true;
+        if let Some(mut listener) = self.on_end.take() {
+            listener(self);
+            self.on_end = Some(listener);
+        }
     }
 
     pub fn runs(&self) -> &Runs {
@@ -309,8 +329,8 @@ impl Encounter {
     // The result of a run stays up the way a kill does.
     fn end_run(&mut self, timestamp_ms: u64) {
         if !self.ended {
-            self.ended = true;
             self.run_ended_at_ms = Some(timestamp_ms);
+            self.close();
         }
     }
 
@@ -457,7 +477,7 @@ impl Encounter {
             self.stagger_unattributed,
             self.healing
         );
-        self.ended = true;
+        self.close();
     }
 
     fn boss_fight_running(&self) -> bool {
@@ -471,11 +491,14 @@ impl Encounter {
     /// The local player was placed in another map, which ends what was running there.
     pub fn change_map(&mut self, id: u32, name: Option<String>) -> bool {
         let left = self.map.as_ref().map(|map| map.id);
+        let ended = left.is_some_and(|left| left != id) && !self.ended && self.leave_map();
         self.map = Some(MapView { id, name });
-        if left.is_none_or(|left| left == id) || self.ended {
-            return false;
-        }
-        self.runs.abandon();
+        ended
+    }
+
+    // The map is still the one that was left, which is where what ends here was fought.
+    fn leave_map(&mut self) -> bool {
+        self.runs.abandon(CancelReason::MapChange);
         if self.boss_fight_running() {
             self.close_try("the map changed");
             return true;
@@ -486,7 +509,7 @@ impl Encounter {
                 "encounter: ended, the map changed, healing={}",
                 self.healing
             );
-            self.ended = true;
+            self.close();
         } else {
             self.boss = None;
         }
@@ -604,8 +627,8 @@ impl Encounter {
             self.healing
         );
         if self.has_hits() {
-            self.ended = true;
             self.cleared_at_ms = Some(timestamp_ms);
+            self.close();
         } else {
             // Nobody counted took part, so there is no result worth keeping up.
             self.boss = None;
@@ -783,7 +806,7 @@ impl Encounter {
             None => {}
         }
         if counted {
-            self.ended = true;
+            self.close();
             return true;
         }
         self.boss.take().is_some()
@@ -799,6 +822,16 @@ impl Encounter {
     // The meter keeps a hit its target avoided, which is no hit of the encounter.
     fn has_hits(&self) -> bool {
         self.meter.events().iter().any(|event| !event.evaded)
+    }
+}
+
+// Only a live session has runs of the user's own to keep.
+fn runs_of(origin: EncounterOrigin, timing: dummy::Timing) -> Runs {
+    let runs = Runs::new(origin != EncounterOrigin::Replay, timing);
+    if origin == EncounterOrigin::Live {
+        runs
+    } else {
+        runs.without_records()
     }
 }
 

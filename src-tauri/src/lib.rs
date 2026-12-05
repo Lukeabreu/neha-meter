@@ -1,8 +1,10 @@
 mod combat;
 mod dummy;
 mod encounter;
+mod fights;
 mod live;
 mod logging;
+mod logs;
 
 use std::{
     sync::{
@@ -21,7 +23,8 @@ use neha_core::{
 };
 use serde::Serialize;
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, Listener, LogicalPosition, LogicalSize, Manager, WebviewWindow,
+    WindowEvent,
     menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -53,10 +56,16 @@ const FEED_MIN_INTERVAL: Duration = Duration::from_millis(100);
 // Without a hit the windows would show the rates of the last one until the next came.
 const FEED_HEARTBEAT: Duration = Duration::from_secs(1);
 const DUMMY_RUNS_FILE: &str = "dummy_runs.json";
+const FIGHTS_FILE: &str = "fights.db";
 
 struct AppState {
+    origin: EncounterOrigin,
     encounter: Mutex<Encounter>,
-    local_player: Mutex<Option<String>>,
+    local_player: Arc<Mutex<Option<String>>>,
+    // Told by the windows, and stored with the fights that end while it is so.
+    boss_only_damage: Arc<AtomicBool>,
+    // `None` when fights are not saved: no live session, or no database to save them in.
+    keeper: Option<fights::Keeper>,
     paused: AtomicBool,
     generation: AtomicU64,
     // `None` without a capture to watch, as in the demo.
@@ -79,8 +88,11 @@ impl AppState {
     fn with_encounter(origin: EncounterOrigin, encounter: Encounter) -> Self {
         let local_player = (origin == EncounterOrigin::Demo).then(|| DEMO_LOCAL_PLAYER.to_owned());
         Self {
+            origin,
             encounter: Mutex::new(encounter),
-            local_player: Mutex::new(local_player),
+            local_player: Arc::new(Mutex::new(local_player)),
+            boss_only_damage: Arc::new(AtomicBool::new(true)),
+            keeper: None,
             paused: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             capture: None,
@@ -88,30 +100,101 @@ impl AppState {
     }
 
     fn update(&self, encounter: &Encounter) -> MeterUpdate {
-        let now_ms = now_ms();
-        let snapshot = encounter.snapshot(now_ms);
-        let (time_to_kill_ms, enrage) = encounter.outlook(&snapshot, now_ms);
-        let capture = self
-            .capture
-            .as_ref()
-            .map(|capture| capture.totals().state(encounter.started_at_ms(&snapshot)));
-        MeterUpdate {
-            snapshot: EncounterView::new(snapshot, encounter),
-            local_player: self
-                .local_player
-                .lock()
-                .map_or(None, |local_player| local_player.clone()),
-            ended: encounter.ended(),
-            boss: encounter.boss().cloned(),
-            cleared: encounter.cleared(),
-            time_to_kill_ms,
-            enrage,
-            dummy: encounter.dummy(),
-            dummy_run: encounter.dummy_run(now_ms),
-            capture,
-            map: encounter.map().cloned(),
+        meter_update(encounter, &self.local_player, self.capture.as_ref())
+    }
+
+    /// Has the fights that end from now on saved by `keeper`. Only a live session has
+    /// fights of the user's own: a replay and the demo save nothing.
+    fn keep_fights(&mut self, keeper: fights::Keeper) {
+        if self.origin == EncounterOrigin::Live {
+            self.tell_endings(keeper);
+        } else {
+            log::info!("fights: {:?} session, nothing is saved", self.origin);
         }
     }
+
+    fn tell_endings(&mut self, keeper: fights::Keeper) {
+        let local_player = self.local_player.clone();
+        let capture = self.capture.clone();
+        let boss_only_damage = self.boss_only_damage.clone();
+        let offered = keeper.clone();
+        if let Ok(encounter) = self.encounter.get_mut() {
+            encounter.on_end(Box::new(move |encounter| {
+                // Without a boss only a save by hand keeps the fight.
+                if encounter.boss().is_some() {
+                    let update = meter_update(encounter, &local_player, capture.as_ref());
+                    offered.offer(update, false, boss_only_damage.load(Ordering::Relaxed));
+                }
+            }));
+        }
+        self.keeper = Some(keeper);
+    }
+}
+
+fn meter_update(
+    encounter: &Encounter,
+    local_player: &Mutex<Option<String>>,
+    capture: Option<&live::CaptureHealth>,
+) -> MeterUpdate {
+    let now_ms = now_ms();
+    let snapshot = encounter.snapshot(now_ms);
+    let (time_to_kill_ms, enrage) = encounter.outlook(&snapshot, now_ms);
+    let capture = capture.map(|capture| capture.totals().state(encounter.started_at_ms(&snapshot)));
+    MeterUpdate {
+        snapshot: EncounterView::new(snapshot, encounter),
+        local_player: local_player
+            .lock()
+            .map_or(None, |local_player| local_player.clone()),
+        ended: encounter.ended(),
+        boss: encounter.boss().cloned(),
+        cleared: encounter.cleared(),
+        time_to_kill_ms,
+        enrage,
+        dummy: encounter.dummy(),
+        dummy_run: encounter.dummy_run(now_ms),
+        capture,
+        map: encounter.map().cloned(),
+    }
+}
+
+/// Saves what is on the meter because the user asked, whatever it is, and starts the
+/// meter over. Returns the cleared meter, or `None` when nothing was saved: the meter was
+/// empty or this session saves nothing.
+fn save_now(state: &AppState) -> Option<MeterUpdate> {
+    let keeper = state.keeper.as_ref()?;
+    let mut encounter = state.encounter.lock().ok()?;
+    let update = state.update(&encounter);
+    update.snapshot.started_at_ms?;
+    log::info!("fights: saving the meter by hand");
+    let boss_only_damage = state.boss_only_damage.load(Ordering::Relaxed);
+    keeper.offer(update, true, boss_only_damage);
+    encounter.reset();
+    state.generation.fetch_add(1, Ordering::Relaxed);
+    Some(state.update(&encounter))
+}
+
+fn listen_to_windows(app: &AppHandle) {
+    let handle = app.clone();
+    app.listen_any("save-request", move |_| {
+        let Some(cleared) = save_now(&handle.state::<AppState>()) else {
+            log::info!("save-request: nothing to save");
+            return;
+        };
+        logging::warn_on_error("save-request: emit", handle.emit("save-encounter", ""));
+        logging::warn_on_error(
+            "save-request: emit",
+            handle.emit("encounter-update", cleared),
+        );
+    });
+    let handle = app.clone();
+    app.listen_any("boss-only-damage-request", move |event| {
+        let enabled = event.payload() == "true";
+        log::info!("boss only damage: {enabled}");
+        handle
+            .state::<AppState>()
+            .boss_only_damage
+            .store(enabled, Ordering::Relaxed);
+    });
 }
 
 /// The encounter's snapshot, with what the meter knows of each player besides damage.
@@ -1214,6 +1297,28 @@ fn end_encounter(state: &AppState) -> Option<MeterUpdate> {
     encounter.end().then(|| state.update(&encounter))
 }
 
+/// Opens the database of the saved fights and has the fights of `state` saved in it.
+fn open_fights(
+    app: &AppHandle,
+    state: &mut AppState,
+    path: &std::path::Path,
+) -> Option<Arc<fights::Store>> {
+    let store = match fights::Store::open(path) {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            log::error!("fights: {} is not usable: {error}", path.display());
+            return None;
+        }
+    };
+    log::info!("fights: kept in {}", path.display());
+    let handle = app.clone();
+    match fights::Keeper::start(store.clone(), move |saved| logs::announce(&handle, saved)) {
+        Ok(keeper) => state.keep_fights(keeper),
+        Err(error) => log::error!("fights: nothing is saved, no thread to save on: {error}"),
+    }
+    Some(store)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     logging::install_panic_hook();
@@ -1250,18 +1355,23 @@ pub fn run() {
                 }
             };
             let capture = (origin != EncounterOrigin::Demo).then_some(capture);
-            let state = AppState::new(origin, capture);
+            let mut state = AppState::new(origin, capture);
+            let mut logs = logs::Logs::default();
             match app.path().app_data_dir() {
                 Ok(dir) => {
                     if let Ok(mut encounter) = state.encounter.lock() {
                         encounter.runs_mut().open(dir.join(DUMMY_RUNS_FILE));
                     }
+                    logs.store = open_fights(app.handle(), &mut state, &dir.join(FIGHTS_FILE));
+                    logs.dir = Some(dir);
                 }
                 Err(error) => log::warn!(
-                    "dummy runs: no data directory, runs are kept until the app closes: {error}"
+                    "no data directory, dummy runs are kept until the app closes and fights are not saved: {error}"
                 ),
             }
             app.manage(state);
+            app.manage(logs);
+            listen_to_windows(app.handle());
             build_tray(app, &mode, record, show_others)?;
             if matches!(mode, live::Mode::Demo(_)) {
                 start_demo(app.handle().clone());
@@ -1280,6 +1390,18 @@ pub fn run() {
             set_dummy_auto,
             set_dummy_run_length,
             set_dummy_label,
+            logs::load_encounters_preview,
+            logs::load_encounter,
+            logs::toggle_encounter_favorite,
+            logs::delete_encounter,
+            logs::delete_encounters,
+            logs::delete_all_encounters,
+            logs::delete_all_uncleared_encounters,
+            logs::delete_encounters_below_min_duration,
+            logs::delete_encounters_before,
+            logs::get_db_info,
+            logs::open_db_path,
+            logs::optimize_database,
             set_clickthrough,
             enable_aot,
             disable_aot,
@@ -1872,7 +1994,7 @@ mod tests {
 
     #[test]
     fn finished_run_is_kept_and_stays_up_while_others_go_on_hitting() {
-        let state = state(EncounterOrigin::Replay, NEVER);
+        let state = state(EncounterOrigin::Live, NEVER);
         let mut records = training_ground();
         records
             .extend((0..60).map(|second| damage(1_000 + second * 1_000, NEHA, SECOND_DUMMY, 500)));
@@ -1908,6 +2030,8 @@ mod tests {
                 "new_best": true,
                 "best_dps": null,
                 "last_dps": null,
+                "cancel_reason": null,
+                "stored": true,
             })
         );
         let records = state.encounter.lock().unwrap().runs().records();
@@ -2557,5 +2681,299 @@ mod tests {
         assert_eq!(player["combat_power"], 257_757);
         assert_eq!(player["damage"], 100);
         assert!(json.get("total_damage").is_some());
+    }
+
+    use fights::tests::Scratch;
+
+    /// `state` with a database of its own to save its fights in; `any_origin` for a
+    /// harness that lets a replay write.
+    fn saving(
+        mut state: AppState,
+        scratch: &Scratch,
+        any_origin: bool,
+    ) -> (AppState, Arc<fights::Store>, fights::Keeper) {
+        let store = Arc::new(scratch.store());
+        let keeper = fights::Keeper::start(store.clone(), |_| {}).unwrap();
+        if any_origin {
+            state.tell_endings(keeper.clone());
+        } else {
+            state.keep_fights(keeper.clone());
+        }
+        (state, store, keeper)
+    }
+
+    fn rows(store: &fights::Store, keeper: &fights::Keeper) -> Vec<fights::Preview> {
+        keeper.settle();
+        store
+            .previews(1, 50, "", &fights::Filter::default())
+            .unwrap()
+            .encounters
+    }
+
+    fn kill(timestamp_ms: u64) -> Vec<combat::FeedMessage> {
+        vec![
+            combat::FeedMessage::LocalPlayer("Neha".to_owned()),
+            boss_hit(timestamp_ms, 400, AULDOR),
+            boss_hit(timestamp_ms + 4_000, 600, AULDOR),
+            boss_health(timestamp_ms + 4_000, 0),
+            combat::FeedMessage::BossDespawn {
+                timestamp_ms: timestamp_ms + 4_500,
+                id: AULDOR,
+                died: true,
+            },
+            hit(timestamp_ms + 5_000, 7),
+        ]
+    }
+
+    fn minute_on_the_dummy(start_ms: u64) -> Vec<(u64, CombatRecord)> {
+        let mut records = training_ground();
+        records.extend(
+            (0..=60).map(|second| damage(start_ms + second * 1_000, NEHA, SECOND_DUMMY, 500)),
+        );
+        records
+    }
+
+    #[test]
+    fn boss_that_dies_in_a_live_session_is_saved_once_with_its_last_snapshot() {
+        let scratch = Scratch::new("kill");
+        let (state, store, keeper) = saving(state(EncounterOrigin::Live, NEVER), &scratch, false);
+        let updates = burst(&state, kill(1_000));
+
+        let last = updates.last().unwrap();
+        assert!(last.ended && last.cleared);
+        assert_eq!(
+            serde_json::to_value(rows(&store, &keeper)).unwrap(),
+            serde_json::json!([{
+                "id": 1,
+                "fightStart": 1_000,
+                "bossName": "Divine Auldor",
+                "duration": 4_000,
+                "classes": [15],
+                "names": ["Neha"],
+                "localPlayer": "Neha",
+                "myDps": 250.0,
+                "favorite": false,
+                "cleared": true,
+                "bossOnlyDamage": true,
+                "dummy": false,
+                "dungeon": "Urugugu Canyon",
+                "difficulty": "Conquest (Hard)",
+            }])
+        );
+        let loaded = store.load(1).unwrap();
+        assert_eq!(loaded.snapshot.get(), serde_json::to_string(last).unwrap());
+        assert!(loaded.cleared && loaded.boss_hp_pct.is_none());
+    }
+
+    #[test]
+    fn attempt_is_saved_however_short_with_what_the_boss_had_left_and_a_common_fight_is_not() {
+        let scratch = Scratch::new("attempt");
+        let (state, store, keeper) = saving(state(EncounterOrigin::Live, NEVER), &scratch, false);
+        state.boss_only_damage.store(false, Ordering::Relaxed);
+        burst(
+            &state,
+            vec![
+                hit(1_000, 50),
+                combat::FeedMessage::BossCombat {
+                    timestamp_ms: 2_000,
+                    boss: boss(AULDOR),
+                    in_combat: true,
+                },
+                boss_hit(2_100, 100, AULDOR),
+                boss_health(2_200, 375),
+                combat::FeedMessage::Wipe {
+                    timestamp_ms: 2_500,
+                },
+            ],
+        );
+        burst(&state, vec![hit(900_000, 5)]);
+
+        let rows = rows(&store, &keeper);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(
+            (row.boss_name.as_str(), row.cleared),
+            ("Divine Auldor", false)
+        );
+        assert_eq!((row.boss_hp_pct, row.duration), (Some(37.5), 0));
+        assert!(!row.boss_only_damage && row.local_player.is_empty());
+        let snapshot: serde_json::Value =
+            serde_json::from_str(store.load(row.id).unwrap().snapshot.get()).unwrap();
+        assert_eq!(snapshot["boss"]["hp"], 375);
+        assert_eq!(
+            (&snapshot["ended"], &snapshot["cleared"]),
+            (&true.into(), &false.into())
+        );
+    }
+
+    #[test]
+    fn finished_dummy_run_is_saved_and_a_cancelled_one_is_not() {
+        let scratch = Scratch::new("dummy");
+        let (state, store, keeper) = saving(state(EncounterOrigin::Live, NEVER), &scratch, false);
+        let mut records = training_ground();
+        records.extend([
+            damage(1_000, NEHA, SECOND_DUMMY, 300),
+            damage(4_000, NEHA, SECOND_DUMMY, 300),
+        ]);
+        let updates = decoded(&state, false, records);
+
+        let cancelled = serde_json::to_value(updates.last().unwrap()).unwrap()["dummy_run"].clone();
+        println!("cancelled run: {cancelled}");
+        assert_eq!(
+            (
+                &cancelled["state"],
+                &cancelled["cancel_reason"],
+                &cancelled["stored"]
+            ),
+            (&"cancelled".into(), &"idle".into(), &true.into())
+        );
+        assert!(rows(&store, &keeper).is_empty());
+
+        decoded(&state, false, minute_on_the_dummy(100_000));
+        let rows = rows(&store, &keeper);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert!(row.dummy && !row.cleared && row.boss_hp_pct.is_none());
+        assert_eq!(
+            (row.duration, row.my_dps, row.fight_start),
+            (60_000, 500.0, 100_000)
+        );
+        assert_eq!(
+            (row.local_player.as_str(), &row.names),
+            ("Neha", &vec!["Neha".to_owned()])
+        );
+        let snapshot: serde_json::Value =
+            serde_json::from_str(store.load(row.id).unwrap().snapshot.get()).unwrap();
+        let run = &snapshot["dummy_run"];
+        assert_eq!(
+            (
+                &run["state"],
+                &run["length_s"],
+                &run["label"],
+                &run["clean"]
+            ),
+            (&"finished".into(), &60.into(), &"".into(), &true.into())
+        );
+    }
+
+    #[test]
+    fn replay_and_demo_save_no_fight_and_keep_no_dummy_run() {
+        for origin in [EncounterOrigin::Replay, EncounterOrigin::Demo] {
+            let scratch = Scratch::new(&format!("{origin:?}"));
+            let (state, store, keeper) = saving(state(origin, NEVER), &scratch, false);
+            burst(&state, kill(1_000));
+            assert!(state.encounter.lock().unwrap().cleared());
+            assert!(save_now(&state).is_none(), "nor by hand");
+            assert!(rows(&store, &keeper).is_empty(), "{origin:?}");
+        }
+
+        let scratch = Scratch::new("demo-loop");
+        let demo_state = AppState::new(EncounterOrigin::Demo, None);
+        let (looping, store, keeper) = saving(demo_state, &scratch, false);
+        let mut demo = DemoEncounter::default();
+        let mut kills = 0;
+        for step in 0..3_000 {
+            let mut encounter = looping.encounter.lock().unwrap();
+            let before = encounter.cleared();
+            demo.step(&mut encounter, 1_000_000 + step * DEMO_TICK_MS);
+            kills += u32::from(encounter.cleared() && !before);
+        }
+        assert!(kills > 0);
+        assert!(rows(&store, &keeper).is_empty());
+
+        let replay = state(EncounterOrigin::Replay, NEVER);
+        let updates = decoded(&replay, false, minute_on_the_dummy(1_000));
+        let run = updates.last().unwrap().dummy_run.clone().unwrap();
+        assert_eq!(run.state, dummy::RunState::Finished);
+        assert!(!run.stored && !run.new_best);
+        let records = replay.encounter.lock().unwrap().runs().records();
+        assert_eq!((records.best_dps, records.last_dps), (None, None));
+    }
+
+    #[test]
+    fn save_by_hand_keeps_what_is_on_the_meter_and_starts_it_over() {
+        let scratch = Scratch::new("by-hand");
+        let (state, store, keeper) = saving(state(EncounterOrigin::Live, NEVER), &scratch, false);
+        assert!(save_now(&state).is_none(), "an empty meter");
+        {
+            let mut encounter = state.encounter.lock().unwrap();
+            apply_message(
+                &state,
+                &mut encounter,
+                hit(1_000, 100),
+                false,
+                &mut Vec::new(),
+            );
+        }
+
+        let cleared = save_now(&state).expect("a fight to save");
+        assert_eq!(cleared.snapshot.status, MeterStatus::Idle);
+        let saved = rows(&store, &keeper);
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert_eq!((saved[0].boss_name.as_str(), saved[0].cleared), ("", false));
+
+        // A kill the meter kept on its own is not kept a second time.
+        burst(&state, kill(50_000));
+        assert!(save_now(&state).is_some());
+        let saved = rows(&store, &keeper);
+        assert_eq!(saved.len(), 2, "{saved:?}");
+        assert!(saved[0].cleared);
+    }
+
+    /// Replays the recording `NEHA_TRACE` names into a database of its own, which a replay
+    /// is otherwise never given, and prints what was saved.
+    #[test]
+    #[ignore = "needs a recording: NEHA_TRACE=<capture.jsonl> cargo test recording -- --ignored --nocapture"]
+    fn recording_saves_its_boss_fights_when_a_replay_may_write() {
+        let scratch = Scratch::new("recording");
+        let (events, incoming) = mpsc::channel();
+        let capture = live::CaptureHealth::default();
+        let mode = live::start(
+            std::env::temp_dir(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+            events,
+            capture.clone(),
+        );
+        assert!(matches!(mode, live::Mode::Replay(_)), "{mode:?}");
+        let replay = AppState::new(EncounterOrigin::Replay, Some(capture));
+        let (state, store, keeper) = saving(replay, &scratch, true);
+        run_feed(&state, &incoming, UNPACED, |_| {});
+
+        let mut saved = rows(&store, &keeper);
+        saved.reverse();
+        println!("rows: {}", saved.len());
+        for row in saved {
+            println!("{}", serde_json::to_string(&row).unwrap());
+            let loaded = store.load(row.id).unwrap();
+            let snapshot: serde_json::Value = serde_json::from_str(loaded.snapshot.get()).unwrap();
+            println!(
+                "  total_damage={} total_boss_damage={} duration_ms={} started_at_ms={} map={}",
+                snapshot["total_damage"],
+                snapshot["total_boss_damage"],
+                snapshot["duration_ms"],
+                snapshot["started_at_ms"],
+                snapshot["map"]
+            );
+            for player in snapshot["players"].as_array().unwrap() {
+                let fields = [
+                    "damage",
+                    "hits",
+                    "dot_hits",
+                    "perfect_hits",
+                    "double_hits",
+                    "parried_hits",
+                    "evaded_hits",
+                    "healing",
+                    "hps",
+                    "deaths",
+                ];
+                let stats: Vec<String> = fields
+                    .iter()
+                    .map(|field| format!("{field}={}", player[field]))
+                    .collect();
+                println!("  {} {}", player["player"]["name"], stats.join(" "));
+            }
+        }
     }
 }
