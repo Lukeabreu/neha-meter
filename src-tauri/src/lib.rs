@@ -654,6 +654,11 @@ fn run_feed(
                         id,
                         hp,
                     } => changed |= encounter.health(id, hp, timestamp_ms),
+                    combat::FeedMessage::BossDespawn {
+                        timestamp_ms,
+                        id,
+                        died,
+                    } => changed |= encounter.despawn(id, died, timestamp_ms),
                     combat::FeedMessage::HealsLeftOut(healed) => encounter.leave_out_heals(healed),
                     combat::FeedMessage::LocalPlayer(name) => {
                         if let Ok(mut local_player) = state.local_player.lock() {
@@ -997,6 +1002,26 @@ mod tests {
                 (9, Some((AULDOR + 1, 1_000)), true, false),
             ]
         );
+    }
+
+    #[test]
+    fn boss_that_despawns_dead_closes_the_fight_as_a_clear() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                boss_hit(2_000, 100, AULDOR),
+                combat::FeedMessage::BossDespawn {
+                    timestamp_ms: 2_500,
+                    id: AULDOR,
+                    died: true,
+                },
+            ],
+        );
+
+        let last = updates.last().unwrap();
+        assert!(last.ended && last.cleared);
+        assert_eq!(last.boss.as_ref().map(|boss| boss.hp), Some(0));
     }
 
     #[test]

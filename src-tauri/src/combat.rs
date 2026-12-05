@@ -12,7 +12,7 @@ use std::{
 
 use neha_core::{CombatEvent, HitPosition, Player, Skill, TargetKind};
 use neha_protocol::{
-    CombatRecord, DamageRecord, HitSide, IdentityRecord, PartyRecord, SpawnRecord,
+    CombatRecord, DamageRecord, DespawnRecord, HitSide, IdentityRecord, PartyRecord, SpawnRecord,
 };
 
 use crate::encounter::{Boss, Hit};
@@ -34,6 +34,12 @@ pub enum FeedMessage {
         timestamp_ms: u64,
         id: u64,
         hp: u64,
+    },
+    /// The boss left the world; `died` when it had reached zero health.
+    BossDespawn {
+        timestamp_ms: u64,
+        id: u64,
+        died: bool,
     },
     /// What counted players gave to players since the last message: heals, never damage.
     HealsLeftOut(u64),
@@ -120,7 +126,16 @@ impl CombatFeed {
                     }
                 }
                 CombatRecord::Party(party) => self.join(party),
-                CombatRecord::Despawn(_) => {}
+                CombatRecord::Despawn(despawn) => {
+                    if let Some(boss) = self.despawn(despawn) {
+                        self.flush(&mut hits);
+                        self.send(FeedMessage::BossDespawn {
+                            timestamp_ms,
+                            id: boss.id,
+                            died: despawn.died,
+                        });
+                    }
+                }
             }
         }
         self.flush(&mut hits);
@@ -234,6 +249,34 @@ impl CombatFeed {
             max_hp: u64::from(spawn.max_hp),
         };
         self.bosses.insert(spawn.actor_id, boss);
+    }
+
+    /// Forgets the actor, whose id the next spawn may give to something else. Returns the
+    /// boss it was.
+    fn despawn(&mut self, despawn: DespawnRecord) -> Option<Boss> {
+        let id = despawn.actor_id;
+        // Its own character's identity only comes again with the next zone load.
+        if self.local == Some(id) {
+            log::info!("combat: local actor={id} despawned, died={}", despawn.died);
+            return None;
+        }
+        self.skill_classes.remove(&id);
+        if let Some(actor) = self.actors.remove(&id) {
+            log::info!(
+                "combat: despawn actor={id} name={} died={}",
+                actor.name,
+                despawn.died
+            );
+        }
+        let boss = self.bosses.remove(&id)?;
+        log::info!(
+            "combat: boss despawn actor={id} name={} hp={}/{} died={}",
+            boss.name,
+            boss.hp,
+            boss.max_hp,
+            despawn.died
+        );
+        Some(boss)
     }
 
     fn hit(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<Hit> {
@@ -379,7 +422,7 @@ fn class_of_skill(raw_skill_id: u32) -> Option<Class> {
 
 #[cfg(test)]
 mod tests {
-    use neha_protocol::{HealthRecord, PartyMember, PartyRecord, SpawnRecord};
+    use neha_protocol::{DespawnRecord, HealthRecord, PartyMember, PartyRecord, SpawnRecord};
 
     use super::*;
     use crate::encounter::Boss;
@@ -455,6 +498,10 @@ mod tests {
                 owner: None,
             }),
         )
+    }
+
+    fn despawn(actor_id: u32, died: bool) -> (u64, CombatRecord) {
+        (16, CombatRecord::Despawn(DespawnRecord { actor_id, died }))
     }
 
     fn health(actor_id: u32, hp: u32) -> (u64, CombatRecord) {
@@ -969,6 +1016,68 @@ mod tests {
         ]);
 
         assert_eq!(events.next_hits(), None);
+    }
+
+    #[test]
+    fn despawn_forgets_the_actor_so_its_id_can_name_another() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael"]),
+            skill_hit(5_076, 13_043_450),
+            despawn(301, false),
+            despawn(5_076, false),
+            despawn(300, true),
+            hit(20, 301, 9_001, 500),
+            hit(21, 300, 301, 200),
+        ]);
+        feed.apply([skill_hit(5_076, 300_111_511)]);
+
+        let counted: Vec<(u64, String, u64)> = events
+            .next_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| (event.source.id, event.source.name, event.target_id))
+            .collect();
+        assert_eq!(counted, [(300, "Neha".to_owned(), 301)]);
+        assert_eq!(feed.actors.get(&301), None);
+        assert_eq!(feed.skill_classes.get(&5_076), None);
+    }
+
+    #[test]
+    fn boss_despawn_follows_the_hits_before_it_and_frees_the_id() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            hit(10, 300, AULDOR, 100),
+            despawn(AULDOR, true),
+            hit(20, 300, AULDOR, 100),
+        ]);
+
+        let messages: Vec<FeedMessage> = events.0.try_iter().collect();
+        let [
+            FeedMessage::Hits(before),
+            FeedMessage::BossDespawn {
+                timestamp_ms: 16,
+                id,
+                died: true,
+            },
+            FeedMessage::Hits(after),
+        ] = messages.as_slice()
+        else {
+            panic!("unexpected messages: {messages:?}");
+        };
+        assert_eq!(*id, u64::from(AULDOR));
+        assert_eq!(before[0].boss, Some(auldor(1_000)));
+        assert_eq!(after[0].boss, None);
+    }
+
+    #[test]
+    fn despawn_of_a_common_actor_sends_nothing() {
+        let (mut feed, events) = feed();
+        feed.apply([despawn(9_001, true)]);
+
+        assert!(events.0.try_recv().is_err());
     }
 
     #[test]

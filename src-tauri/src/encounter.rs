@@ -165,6 +165,42 @@ impl Encounter {
         true
     }
 
+    /// The boss left the world. Dead, it is a kill the health frames did not report; alive,
+    /// it reset or went out of sight, and the fight ends as a try. Returns false when the
+    /// boss is not this fight's.
+    pub fn despawn(&mut self, id: u64, died: bool, timestamp_ms: u64) -> bool {
+        if self.ended {
+            return false;
+        }
+        let Some(boss) = self.boss.as_ref().filter(|boss| boss.id == id) else {
+            return false;
+        };
+        if died {
+            log::info!(
+                "encounter: boss despawned dead at hp={}/{}: {} actor={}",
+                boss.hp,
+                boss.max_hp,
+                boss.name,
+                boss.id
+            );
+            return self.health(id, 0, timestamp_ms);
+        }
+        log::info!(
+            "encounter: boss left alive, the fight ends as a try: {} actor={} hp={}/{} heals_left_out={}",
+            boss.name,
+            boss.id,
+            boss.hp,
+            boss.max_hp,
+            self.heals_left_out
+        );
+        if self.has_hits() {
+            self.ended = true;
+        } else {
+            self.boss = None;
+        }
+        true
+    }
+
     /// Closes the running encounter after a quiet spell. Returns false when nothing the
     /// windows show changed.
     pub fn end(&mut self) -> bool {
@@ -471,6 +507,54 @@ mod tests {
         let snapshot = encounter.snapshot(NOW_MS);
         assert_eq!(snapshot.total_damage, 1_000);
         assert_eq!(snapshot.duration_ms, 4_000);
+    }
+
+    #[test]
+    fn boss_that_despawns_dead_is_a_kill() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        encounter.health(AULDOR, 40, 4_000);
+
+        assert!(!encounter.despawn(RAUR, true, 4_500));
+        assert!(encounter.despawn(AULDOR, true, 5_000));
+        assert!(encounter.ended());
+        assert!(encounter.cleared());
+        assert_eq!(encounter.boss().map(|boss| boss.hp), Some(0));
+    }
+
+    #[test]
+    fn despawn_after_the_killing_health_changes_nothing() {
+        let mut encounter = killed(5_000);
+
+        assert!(!encounter.despawn(AULDOR, true, 5_100));
+        assert!(encounter.cleared());
+    }
+
+    #[test]
+    fn boss_that_leaves_alive_ends_the_fight_as_a_try() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        encounter.health(AULDOR, 640, 2_000);
+
+        assert!(encounter.despawn(AULDOR, false, 3_000));
+        assert!(encounter.ended());
+        assert!(!encounter.cleared());
+        assert_eq!(encounter.boss().map(|boss| boss.hp), Some(640));
+        assert_eq!(
+            feed_boss(&mut encounter, 3_500, 7, RAUR),
+            Observed::Fresh,
+            "the boss back at full health is a new pull"
+        );
+    }
+
+    #[test]
+    fn boss_that_leaves_before_anyone_counted_hit_it_is_dropped() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.observe(1_000, Some(&boss(AULDOR, "Divine Auldor")));
+
+        assert!(encounter.despawn(AULDOR, false, 2_000));
+        assert_eq!(encounter.boss(), None);
+        assert!(!encounter.ended());
     }
 
     #[test]
