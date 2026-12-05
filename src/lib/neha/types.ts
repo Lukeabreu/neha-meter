@@ -101,7 +101,8 @@ export type NehaRdpsBasis = "measured" | "assumed" | "unmeasured" | "none" | "un
 /** player and player_name are the one helped in rdps_given and the caster otherwise. */
 export interface NehaRdpsRow {
   id: number;
-  name: string;
+  /** Null for an effect the catalog has no name for. */
+  name: string | null;
   icon: string | null;
   basis: NehaRdpsBasis;
   player: number;

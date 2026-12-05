@@ -73,6 +73,10 @@ function bar(value: number, top: number): number {
 
 export const assistedTip = "No confirmed value yet: the damage under it is counted as assisted, not credited.";
 
+function effectName(row: NehaRdpsRow): string {
+  return row.name ?? `#${row.id}`;
+}
+
 function marked(label: string, assisted: boolean): string {
   return assisted ? `${label} *` : label;
 }
@@ -126,7 +130,7 @@ function rdpsRows(rows: NehaRdpsRow[], whole: number, prefix: string, unvalued =
   const top = Math.max(0, ...rows.map((row) => row.damage));
   return rows.map((row) => ({
     key: `${row.id}-${row.player}`,
-    label: marked(row.name, unvalued),
+    label: marked(effectName(row), unvalued),
     labelTitle: unvalued ? assistedTip : undefined,
     sub: `${prefix}${row.player_name}`,
     bar: bar(row.damage, top),
@@ -269,7 +273,7 @@ function effectTotalRows(totals: Map<string, EffectTotal>, whole: number, unvalu
   const top = Math.max(0, ...list.map((total) => total.damage));
   return list.map((total) => ({
     key: `${total.row.id}-${total.caster}`,
-    label: marked(total.row.name, unvalued),
+    label: marked(effectName(total.row), unvalued),
     labelTitle: unvalued ? assistedTip : undefined,
     sub: total.caster,
     bar: bar(total.damage, top),
@@ -295,7 +299,7 @@ export function rdpsSections(enc: Encounter): TabSection[] {
     .filter((entity) => entity.damageStats.damageDealt > 0 || entity.damageStats.rdpsDamageGiven > 0)
     .sort((a, b) => rdmg(b) - rdmg(a));
   const top = Math.max(0, ...ranked.map(rdmg));
-  const covered = total > 0 ? Math.max(0, Math.floor(((total - assistedDamage) / total) * 100)) : 100;
+  const under = total > 0 ? Math.min(100, Math.ceil((assistedDamage / total) * 100)) : 0;
   return [
     {
       key: "rdps",
@@ -343,7 +347,7 @@ export function rdpsSections(enc: Encounter): TabSection[] {
     {
       key: "rdps-unvalued",
       title: "No confirmed value *",
-      note: `rDPS covers ${covered}% of the damage; the rest is assisted`,
+      note: `${under}% of the damage was dealt under them; their share is not counted`,
       columns: [
         { label: "Under it", tooltip: `Damage of the hits it was on. ${assistedTip}` },
         { label: "Share", tooltip: "Share of the fight's damage" },
