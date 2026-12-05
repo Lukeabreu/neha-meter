@@ -338,9 +338,6 @@ export function formatPlayerName(player: Entity): string {
   if (settings.app.general.hideNames) {
     playerName = "";
   }
-  if (settings.app.general.showGearScore && player.gearScore > 0) {
-    playerName = normalizeIlvl(player.gearScore) + " " + playerName;
-  }
   if (player.isDead) {
     playerName = "💀 " + playerName;
   }

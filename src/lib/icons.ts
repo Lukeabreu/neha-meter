@@ -15,6 +15,7 @@ import IconExternalLink from "~icons/lucide/external-link";
 import IconFileClock from "~icons/lucide/file-clock";
 import IconFilter from "~icons/lucide/filter";
 import IconInfo from "~icons/lucide/info";
+import IconLock from "~icons/lucide/lock";
 import IconMenu from "~icons/lucide/menu";
 import IconMinus from "~icons/lucide/minus";
 import IconPointer from "~icons/lucide/pointer";
@@ -25,6 +26,7 @@ import IconScreenshare from "~icons/lucide/screen-share";
 import IconScreenshareOff from "~icons/lucide/screen-share-off";
 import IconSettings from "~icons/lucide/settings";
 import IconStar from "~icons/lucide/star";
+import IconSwords from "~icons/lucide/swords";
 import IconTriangleAlert from "~icons/lucide/triangle-alert";
 import IconTrash from "~icons/lucide/trash2";
 import IconUndo from "~icons/lucide/undo";
@@ -50,6 +52,7 @@ export {
   IconFileClock,
   IconFilter,
   IconInfo,
+  IconLock,
   IconMenu,
   IconMinus,
   IconPause,
@@ -63,6 +66,7 @@ export {
   IconSettings,
   IconStar,
   IconTrash,
+  IconSwords,
   IconTriangleAlert,
   IconUndo,
   IconX

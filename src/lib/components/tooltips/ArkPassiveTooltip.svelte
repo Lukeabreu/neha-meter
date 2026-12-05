@@ -207,7 +207,13 @@
       {/if}
     </div>
     {#if state.entity.combatPower}
-      <p class="text-xs {isSupportSpec(state.entity.spec) ? 'text-green-400' : 'text-red-400'}">
+      <p
+        class="text-xs {!state.entity.spec
+          ? 'text-neutral-300'
+          : isSupportSpec(state.entity.spec)
+            ? 'text-green-400'
+            : 'text-red-400'}"
+      >
         {normalizeIlvl(state.entity.combatPower)} Combat Power
       </p>
     {/if}

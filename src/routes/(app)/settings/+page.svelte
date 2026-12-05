@@ -314,8 +314,8 @@
         {@render settingOption(
           "general",
           "showGearScore",
-          "Show Gear Score",
-          "Show player's item level if it's loaded."
+          "Show Combat Power",
+          "Show the player's Combat Power (CP) before the name if it's loaded."
         )}
         {@render settingOption(
           "general",
@@ -449,7 +449,12 @@
           "Split Party Buffs",
           "Split players into their respective parties for party buffs"
         )}
-        {@render settingOption("logs", "deathTime", "Death Time", "Show how long a party member has died")}
+        {@render settingOption(
+          "logs",
+          "deathTime",
+          "Deaths",
+          "Show how many times a party member died and how long they have been dead"
+        )}
         {@render settingOption(
           "logs",
           "incapacitatedTime",
@@ -723,6 +728,12 @@
         )}
         {@render settingOption(
           "meter",
+          "showStagger",
+          "Show Boss Stagger",
+          "Shows the boss's stagger gauge on the boss bar: how much is left, locked, or broken. Nothing for a boss without a gauge"
+        )}
+        {@render settingOption(
+          "meter",
           "personalBest",
           "Personal Best",
           "Show how your nDPS/Buff Performance compares with your best cleared log of this fight "
@@ -745,7 +756,12 @@
           "Pin Player Party",
           "Pin the local player's party to the top of the meter in the when party buffs are split."
         )}
-        {@render settingOption("meter", "deathTime", "Death Time", "Show how long a party member has died")}
+        {@render settingOption(
+          "meter",
+          "deathTime",
+          "Deaths",
+          "Show how many times a party member died and how long they have been dead"
+        )}
         {@render settingOption(
           "meter",
           "incapacitatedTime",

@@ -327,7 +327,7 @@
         return enc.curSettings.stagger && enc.anyStagger;
       },
       headerText: "STAG",
-      headerTooltip: "Total Stagger Damage",
+      headerTooltip: "Stagger dealt: boss stagger gauge taken by the player's hits",
       value: stagger,
       valueTooltip: staggerTooltip
     },

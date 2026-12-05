@@ -3,7 +3,7 @@
   import { estherNameToIcon } from "#lib/constants/esthers.ts";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { EntityState } from "#lib/entity.svelte.js";
-  import { IconExternalLink, IconFileClock } from "#lib/icons.ts";
+  import { IconExternalLink } from "#lib/icons.ts";
   import { screenshot, settings } from "#lib/stores.svelte.js";
   import { EntityType, type Entity } from "#lib/types.ts";
   import { nehaFeatures } from "#lib/neha/features.ts";
@@ -13,6 +13,7 @@
   import { cubicOut } from "svelte/easing";
   import { Tween } from "svelte/motion";
 
+  import CombatPower from "./CombatPower.svelte";
   import { logColumns } from "./DamageMeterColumns.svelte";
   import PersonalBestIndicator from "./PersonalBestIndicator.svelte";
   import ArkPassiveTooltip from "./tooltips/ArkPassiveTooltip.svelte";
@@ -78,6 +79,7 @@
           <ArkPassiveTooltip state={entityState} />
         {/if}
       </div>
+      <CombatPower {entity} />
       {#if nehaFeatures.characterProfiles && !screenshot.state && entity.entityType === EntityType.PLAYER && ((enc.live && settings.app.meter.profileShortcut) || (!enc.live && isNameValid(entityState.entity.name) && hovering && entityState.entity.entityType === EntityType.PLAYER))}
         <button
           class="shrink-0"
@@ -88,18 +90,6 @@
           }}
         >
           <IconExternalLink class="size-3" />
-        </button>
-      {/if}
-      {#if !screenshot.state && entityState.entity.loadoutHash && hovering}
-        <button
-          class="shrink-0 tracking-tighter hover:underline"
-          title="View Loadout Snapshot"
-          onclick={(e) => {
-            e.stopPropagation();
-            openUrl(LOA_BIBLE_URL + `/character/snapshot/${entityState.entity.loadoutHash}`);
-          }}
-        >
-          <IconFileClock class="size-3" />
         </button>
       {/if}
     </div>

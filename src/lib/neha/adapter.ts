@@ -67,6 +67,9 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
     entityType: EntityType.PLAYER,
     classId: player.player.class_id ?? unknownAion2Class.id,
     class: player.player.class_name,
+    gearScore: player.combat_power ?? 0,
+    combatPower: player.combat_power ?? undefined,
+    isDead: player.dead ?? false,
     skills: Object.fromEntries(
       player.skills.map((skill) => [skill.skill.id, convertSkill(skill, snapshot.duration_ms)])
     ),
@@ -76,12 +79,16 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
       backAttackDamage: player.back_damage,
       frontAttackDamage: player.front_damage,
       critDamage: player.critical_damage,
-      dps: player.dps
+      dps: player.dps,
+      deaths: player.deaths ?? 0,
+      deathTime: player.dead ? (snapshot.started_at_ms ?? 0) + (player.dead_since_ms ?? snapshot.duration_ms) : 0,
+      stagger: player.stagger ?? 0
     },
     skillStats: skillStats(player),
     neha: {
       guaranteedCrits: player.guaranteed_critical_hits ?? 0,
-      rolledCritRate: player.rolled_crit_rate ?? null
+      rolledCritRate: player.rolled_crit_rate ?? null,
+      stagger: null
     }
   };
 }
@@ -95,7 +102,8 @@ function convertBoss(boss: NehaBoss, snapshot: NehaSnapshot): Entity {
     entityType: EntityType.BOSS,
     currentHp: boss.hp,
     maxHp: boss.max_hp,
-    isDead: boss.hp === 0
+    isDead: boss.hp === 0,
+    neha: { guaranteedCrits: 0, rolledCritRate: null, stagger: boss.stagger ?? null }
   };
 }
 
@@ -188,7 +196,8 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
       bossPace: snapshot.boss_pace ?? null,
       timeToKillMs: snapshot.time_to_kill_ms,
       enrage: snapshot.enrage ?? null,
-      capture: snapshot.capture ?? null
+      capture: snapshot.capture ?? null,
+      map: snapshot.map ?? null
     }
   };
 }

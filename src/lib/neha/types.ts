@@ -43,6 +43,23 @@ export interface NehaPlayerSnapshot {
   skills: NehaSkillSnapshot[];
   guaranteed_critical_hits?: number;
   rolled_crit_rate?: number;
+  deaths?: number;
+  dead?: boolean;
+  dead_since_ms?: number | null;
+  stagger?: number;
+  combat_power?: number | null;
+}
+
+export interface NehaBossStagger {
+  left: number;
+  max: number;
+  locked: boolean;
+  broken: boolean;
+}
+
+export interface NehaMap {
+  id: number;
+  name: string | null;
 }
 
 export interface NehaBoss {
@@ -50,6 +67,7 @@ export interface NehaBoss {
   name: string;
   hp: number;
   max_hp: number;
+  stagger?: NehaBossStagger | null;
 }
 
 export interface NehaBossPace {
@@ -93,4 +111,5 @@ export interface NehaSnapshot {
   enrage?: NehaEnrage | null;
   dummy?: boolean;
   capture?: NehaCapture | null;
+  map?: NehaMap | null;
 }
