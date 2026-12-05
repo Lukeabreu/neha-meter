@@ -15,6 +15,8 @@
 - mini meter: the player info can show crit / perfect / double instead of the damage share
 - class colours now default to the ones the game uses on its party frames; a colour you picked yourself stays, and names and numbers on the bars have a dark edge so they stay readable on the brighter colours
 - the DPS and damage share numbers now glide to each new value instead of jumping between hits; sorting and bars still follow the exact numbers
+- Training Scarecrow runs: your first hit on a Training Scarecrow starts a timed run of 1, 2, 3 or 5 minutes, or without a limit. The meter and the mini meter show the time with a progress bar, your DPS and your pace against your best run, and at the end the change against your best and your previous run, a New best mark, and whether the run was clean or another player buffed you. Give a run a label in the meter, open the panel before a run from the meter menu (Scarecrow), and choose the length or turn the runs off in the settings under Meter, Scarecrow runs
+- the boss bar shows the dungeon and the difficulty next to the boss name when the meter knows them, and so does the log header
 
 #### BUG FIXES
 

@@ -14,6 +14,7 @@
 
   import LiveBossInfo from "./LiveBossInfo.svelte";
   import LiveDetails from "./LiveDetails.svelte";
+  import LiveDummyRun from "./LiveDummyRun.svelte";
   import LiveEncounterInfo from "./LiveEncounterInfo.svelte";
   import LiveFooter from "./LiveFooter.svelte";
 
@@ -90,12 +91,23 @@
     window.scrollTo(0, 0);
   }
   let screenshotDiv: HTMLDivElement | undefined = $state();
+
+  let showBoss = $derived(Boolean(enc.encounter?.currentBoss) && settings.app.meter.bossInfo);
+  let showDummyRun = $derived(enc.dummyRun !== undefined || misc.dummyPanel);
 </script>
 
 <div class="h-full" bind:this={screenshotDiv}>
   <LiveEncounterInfo {enc} {screenshotDiv} />
   {#if enc.encounter?.currentBoss && settings.app.meter.bossInfo}
-    <LiveBossInfo boss={enc.encounter.currentBoss} stagger={enc.bossStagger} mapName={enc.mapName} />
+    <LiveBossInfo
+      boss={enc.encounter.currentBoss}
+      stagger={enc.bossStagger}
+      mapName={enc.mapName}
+      place={enc.bossPlace}
+    />
+  {/if}
+  {#if showDummyRun}
+    <LiveDummyRun run={enc.dummyRun} />
   {/if}
   {#if !nineveh.connections.length}
     <div
@@ -112,9 +124,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="{screenshot.state ? 'overflow-visible' : 'overflow-scroll'} select-none"
-    style="height: calc(100% - 1.5rem - 1.75rem {enc.encounter?.currentBoss && settings.app.meter.bossInfo
-      ? ' - 1.75rem'
-      : ''});"
+    style="height: calc(100% - 1.5rem - 1.75rem{showBoss ? ' - 1.75rem' : ''}{showDummyRun ? ' - 3.25rem' : ''});"
     oncontextmenu={handleRightClick}
   >
     {#if tab === MeterTab.DAMAGE}

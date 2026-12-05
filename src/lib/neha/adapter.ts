@@ -129,7 +129,13 @@ function convertBoss(boss: NehaBoss, snapshot: NehaSnapshot): Entity {
     currentHp: boss.hp,
     maxHp: boss.max_hp,
     isDead: boss.hp === 0,
-    neha: { guaranteedCrits: 0, rolledCritRate: null, stagger: boss.stagger ?? null }
+    neha: {
+      guaranteedCrits: 0,
+      rolledCritRate: null,
+      stagger: boss.stagger ?? null,
+      dungeon: boss.dungeon ?? undefined,
+      difficulty: boss.difficulty ?? undefined
+    }
   };
 }
 
@@ -223,7 +229,8 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
       timeToKillMs: snapshot.time_to_kill_ms,
       enrage: snapshot.enrage ?? null,
       capture: snapshot.capture ?? null,
-      map: snapshot.map ?? null
+      map: snapshot.map ?? null,
+      dummyRun: snapshot.dummy_run ?? null
     }
   };
 }

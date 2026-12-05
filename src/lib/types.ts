@@ -2,6 +2,7 @@ import type {
   NehaBossPace,
   NehaBossStagger,
   NehaCapture,
+  NehaDummyRun,
   NehaEnrage,
   NehaHitOutcomes,
   NehaMap
@@ -17,6 +18,7 @@ export interface NehaEncounterExtras {
   enrage: NehaEnrage | null;
   capture: NehaCapture | null;
   map: NehaMap | null;
+  dummyRun?: NehaDummyRun | null;
 }
 
 export interface NehaEntityExtras {
@@ -26,6 +28,8 @@ export interface NehaEntityExtras {
   outcomes?: NehaHitOutcomes;
   healing?: number;
   hps?: number;
+  dungeon?: string;
+  difficulty?: string;
 }
 
 export interface NehaSkillExtras {

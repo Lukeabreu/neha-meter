@@ -1,6 +1,7 @@
 import { type ContributionSplit, type Encounter, type Entity, EntityType, type PersonalBest } from "#lib/types.ts";
 
 import { classNameToClassId } from "./constants/classes";
+import { bossPlaceLabel } from "./neha/bossPlace";
 import { sumUdpsContributed } from "./skill.svelte";
 import { settings } from "./stores.svelte";
 import { abbreviateNumber, getBaseDamage, getRDamage, timestampToMinutesAndSeconds } from "./utils";
@@ -541,6 +542,12 @@ export class EncounterState {
 
   /** Name of the map the fight is in; undefined when unknown. */
   mapName = $derived(this.encounter?.neha?.map?.name ?? undefined);
+
+  /** Dungeon and difficulty of the boss as one label; undefined when unknown. */
+  bossPlace = $derived(bossPlaceLabel(this.encounter?.currentBoss?.neha));
+
+  /** The timed training dummy run on screen; undefined when there is none. */
+  dummyRun = $derived(this.encounter?.neha?.dummyRun ?? undefined);
 
   captureLoss = $derived.by(() => {
     const capture = this.encounter?.neha?.capture;

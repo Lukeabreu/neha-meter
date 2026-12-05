@@ -14,8 +14,9 @@
   let {
     boss,
     stagger,
-    mapName
-  }: { boss: Entity; stagger?: EncounterState["bossStagger"]; mapName?: string } = $props();
+    mapName,
+    place
+  }: { boss: Entity; stagger?: EncounterState["bossStagger"]; mapName?: string; place?: string } = $props();
 
   const staggerClass = { normal: "text-neutral-200", locked: "text-neutral-300", broken: "text-amber-300" };
   const staggerBar = { normal: "bg-amber-400/80", locked: "bg-neutral-400/80", broken: "bg-amber-300" };
@@ -151,6 +152,9 @@
           {boss.name}
         {/if}
       </div>
+      {#if place}
+        <div class="min-w-0 shrink-[99] truncate text-xs text-neutral-300/80">{place}</div>
+      {/if}
       <!-- name 0k/0k(+0k) (0x)-->
       <div class="flex items-baseline">
         {bossCurrentHp[0]}<span class="text-xs">{bossCurrentHp[1]}</span>/{bossMaxHp[0]}<span class="text-xs"

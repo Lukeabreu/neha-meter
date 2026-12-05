@@ -189,6 +189,7 @@ export class Misc {
   missingInfo = $state(false);
   clickthrough = $state(false);
   modifyingShortcuts = $state(false);
+  dummyPanel = $state(false);
 }
 
 export class SyncProgress {

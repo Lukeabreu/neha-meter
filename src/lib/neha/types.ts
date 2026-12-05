@@ -84,6 +84,8 @@ export interface NehaBoss {
   hp: number;
   max_hp: number;
   stagger?: NehaBossStagger | null;
+  dungeon?: string | null;
+  difficulty?: string | null;
 }
 
 export interface NehaBossPace {
@@ -128,6 +130,23 @@ export interface NehaDummyRun {
   vs_last_pct: number | null;
   new_best: boolean;
   /** The runs this one is compared with, as they stood before it. */
+  best_dps: number | null;
+  last_dps: number | null;
+}
+
+export type NehaDummyLength = 60 | 120 | 180 | 300 | null;
+
+/** Owned and stored by the backend; the label is the one given to runs that start from now on. */
+export interface NehaDummySettings {
+  auto: boolean;
+  length_s: NehaDummyLength;
+  label: string;
+}
+
+/** Best and previous run of the local character at the chosen length; character is null while unknown. */
+export interface NehaDummyRecords {
+  character: string | null;
+  length_s: NehaDummyLength;
   best_dps: number | null;
   last_dps: number | null;
 }

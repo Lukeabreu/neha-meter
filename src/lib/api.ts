@@ -20,7 +20,7 @@ import type {
 } from "./types";
 import { toUpstreamEncounter } from "./neha/adapter";
 import { nehaFeatures } from "./neha/features";
-import type { NehaSnapshot } from "./neha/types";
+import type { NehaDummyLength, NehaDummyRecords, NehaDummySettings, NehaSnapshot } from "./neha/types";
 
 export const BETA_MODAL_KEY = "betaPopupShown";
 
@@ -268,6 +268,23 @@ export const resetRequest = async (): Promise<void> => {
 // Resolves to null when the backend has no such command or capture is not running.
 export const getCaptureDiagnostics = (): Promise<unknown> =>
   invoke("get_capture_diagnostics").catch(() => null);
+
+export const getDummySettings = (): Promise<NehaDummySettings> => invoke("get_dummy_settings");
+
+export const getDummyRecords = (): Promise<NehaDummyRecords> => invoke("get_dummy_records");
+
+export const setDummyAuto = (enabled: boolean): Promise<NehaDummySettings> => invoke("set_dummy_auto", { enabled });
+
+export const setDummyRunLength = (seconds: NehaDummyLength): Promise<NehaDummySettings> =>
+  invoke("set_dummy_run_length", { seconds });
+
+export const setDummyLabel = (label: string): Promise<NehaDummySettings> => invoke("set_dummy_label", { label });
+
+// The backend does not announce a change of these settings, so the window that made it tells the others.
+export const emitDummySettings = (settings: NehaDummySettings): Promise<void> => emit("dummy-settings", settings);
+
+export const onDummySettings = (handler: (settings: NehaDummySettings) => void) =>
+  listen<NehaDummySettings>("dummy-settings", (event) => handler(event.payload));
 
 export const emitDetailsRequest = (): Promise<void> => emit("emit-details-request");
 

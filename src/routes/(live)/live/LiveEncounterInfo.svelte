@@ -14,6 +14,7 @@
     IconRefresh,
     IconSave,
     IconSettings,
+    IconSwords,
     IconTriangleAlert,
     IconUndo
   } from "#lib/icons.ts";
@@ -235,6 +236,16 @@
       <p class="group-hover:text-accent-500/80">Save</p>
       <IconSave class="size-5 group-hover:text-accent-500/80" />
     </button>
+    <QuickTooltip tooltip="Timed runs on a Training Scarecrow: set a label and see your best and last run" delay={300}>
+      <button
+        use:melt={$item}
+        class="group flex w-full items-center justify-between gap-2"
+        onclick={() => (misc.dummyPanel = !misc.dummyPanel)}
+      >
+        <p class="group-hover:text-accent-500/80 {misc.dummyPanel ? 'text-accent-500/80' : ''}">Scarecrow</p>
+        <IconSwords class="size-5 group-hover:text-accent-500/80 {misc.dummyPanel ? 'text-accent-500/80' : ''}" />
+      </button>
+    </QuickTooltip>
     <QuickTooltip tooltip="click icon in system tray to disable" delay={300}>
       <button
         use:melt={$item}

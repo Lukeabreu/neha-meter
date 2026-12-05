@@ -6,6 +6,7 @@
   import { difficultyColor } from "#lib/components/Snippets.svelte";
   import { raidGates } from "#lib/constants/encounters.ts";
   import { IconArrowLeft, IconStar } from "#lib/icons.ts";
+  import { bossPlaceLabel } from "#lib/neha/bossPlace.ts";
   import type { Encounter } from "#lib/types.ts";
   import { formatTimestamp, getBossHpBars } from "#lib/utils.ts";
 
@@ -20,6 +21,10 @@
     }
     return undefined;
   });
+
+  let bossPlace = $derived(
+    bossPlaceLabel((encounter.currentBoss ?? encounter.entities[encounter.currentBossName])?.neha)
+  );
 
   let fav = $state(encounter.favorite);
 
@@ -71,6 +76,9 @@
           </button>
           <span class:text-lime-400={encounter.cleared}>#{id}: </span>
           {encounter.currentBossName || "No Boss"}
+          {#if bossPlace}
+            <span class="truncate text-sm font-normal text-neutral-400" title="Dungeon and difficulty">{bossPlace}</span>
+          {/if}
           {#if encounter.neha?.map?.name}
             <span class="truncate text-sm font-normal text-neutral-400" title="Map">{encounter.neha.map.name}</span>
           {/if}

@@ -21,6 +21,7 @@
   import CaptureDiagnostics from "./CaptureDiagnostics.svelte";
   import ClassColors from "./ClassColors.svelte";
   import DatabaseInfo from "./DatabaseInfo.svelte";
+  import ScarecrowRuns from "./ScarecrowRuns.svelte";
   import Shortcuts from "./Shortcuts.svelte";
 
   let currentTab = $state("General");
@@ -689,6 +690,7 @@
         )}
         {@render settingOption("logs", "hpm", "Skill Hits/min", "Show the hits per minute of the skill", true)}
       {:else if currentTab === "Meter"}
+        <ScarecrowRuns />
         {@render settingOption("meter", "bossInfo", "Boss HP Info", "Show boss info in live meter")}
         {@render settingOption(
           "meter",
