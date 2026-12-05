@@ -72,7 +72,7 @@
   <NehaTabView {view} live={enc.live} inspect={(name) => (inspected = name)} />
   {#if tab === MeterTab.DETAILS && self && self.skills && Object.keys(self.skills).length > 0}
     <table class="relative isolate mt-1 w-full table-fixed">
-      <PlayerBreakdown entity={self} {enc} handleRightClick={() => {}} />
+      <PlayerBreakdown entity={self} {enc} />
     </table>
   {/if}
 </div>

@@ -7,7 +7,7 @@
   import { getSortedBreakdownColumns } from "./PlayerBreakdownColumns.svelte";
   import QuickTooltip from "./QuickTooltip.svelte";
 
-  let { entityState, handleRightClick }: { entityState: EntityState; handleRightClick: () => void } = $props();
+  let { entityState, handleRightClick }: { entityState: EntityState; handleRightClick?: () => void } = $props();
   let columns = $derived(getSortedBreakdownColumns(entityState.isSupport));
 
   function isActiveSort(columnDef: LogColumn<EntityState, SkillState>): boolean {
@@ -39,7 +39,9 @@
 </script>
 
 <th class="w-7 px-2 font-normal">
-  <Back {handleRightClick} />
+  {#if handleRightClick}
+    <Back {handleRightClick} />
+  {/if}
 </th>
 <th class="w-14 px-2 text-left font-normal"></th>
 <th class="w-full"></th>

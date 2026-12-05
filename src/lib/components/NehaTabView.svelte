@@ -34,13 +34,13 @@
               {/if}
             </th>
             {#each section.columns as column (column.label)}
-              <th class="w-14 font-normal">
+              <th class="{column.wide ? 'w-24' : 'w-14'} font-normal">
                 <QuickTooltip tooltip={column.tooltip}>{column.label}</QuickTooltip>
               </th>
             {/each}
           </tr>
         </thead>
-        <tbody class="relative z-10 text-neutral-200">
+        <tbody class="relative z-10 bar-text text-neutral-200">
           {#each section.rows as row (row.key)}
             <tr
               class="h-7 {row.inspect ? 'cursor-pointer' : ''} {row.inspect && settings.app.general.underlineHovered

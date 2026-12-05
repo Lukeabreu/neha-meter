@@ -25,7 +25,8 @@ export interface TabSection {
   key: string;
   title: string;
   note?: string;
-  columns: { label: string; tooltip: string }[];
+  /** A wide column holds a name. */
+  columns: { label: string; tooltip: string; wide?: boolean }[];
   rows: TabRow[];
 }
 
@@ -50,7 +51,9 @@ function count(n: number): TabCell {
 }
 
 function percent(part: number, whole: number): TabCell {
-  return { text: whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : "-" };
+  if (whole <= 0) return { text: "-" };
+  const value = (part / whole) * 100;
+  return { text: value >= 99.95 ? "100%" : `${value.toFixed(1)}%` };
 }
 
 function seconds(ms: number): string {
@@ -91,7 +94,7 @@ function effectRows(effects: NehaEffect[], duration: number): TabRow[] {
 }
 
 const effectColumns = [
-  { label: "By", tooltip: "Who cast it" },
+  { label: "By", tooltip: "Who cast it", wide: true },
   { label: "Uptime", tooltip: "Share of the fight it was on" },
   { label: "Up", tooltip: "Seconds it was on" },
   { label: "Stacks", tooltip: "Stacks that were on during the fight" }
@@ -300,7 +303,7 @@ export function tankPlayerView(entity: Entity): TabView {
         key: "shields",
         title: "Barriers",
         columns: [
-          { label: "Absorbed", tooltip: "Damage the barrier took" },
+          { label: "Absorbed", tooltip: "Damage the barrier took", wide: true },
           { label: "Share", tooltip: "Share of the damage this player took" },
           { label: "Hits", tooltip: "Hits it took a share of" }
         ],
