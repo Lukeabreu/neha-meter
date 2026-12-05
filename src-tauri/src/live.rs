@@ -1,5 +1,6 @@
 //! Reassembles and frames inbound TCP flows, decodes the combat frames of game flows
-//! into meter events, logs opcode statistics and optionally records the raw segments.
+//! into meter events, logs opcode statistics and stream losses, and optionally records
+//! the raw segments.
 
 use std::{
     collections::HashMap,
@@ -7,7 +8,7 @@ use std::{
     io::{BufWriter, Write},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -16,7 +17,11 @@ use std::{
 };
 
 use neha_capture::{CaptureError, CapturedSegment, FlowKey, PacketSource, TraceSource};
-use neha_protocol::{CombatRecord, GameFrame, SessionDecoder, SessionEvent, decode_frame};
+use neha_protocol::{
+    CombatRecord, GAP_TIMEOUT_MS, GameFrame, SessionDecoder, SessionEvent, StreamStats,
+    decode_frame,
+};
+use serde::Serialize;
 
 use crate::combat::{CombatFeed, FeedMessage};
 
@@ -79,16 +84,118 @@ impl Mode {
     }
 }
 
+/// Loss counters of the game flows, closed ones included.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct LossTotals {
+    pub gaps: u64,
+    pub gap_bytes: u64,
+    pub limit_resets: u64,
+    pub resyncs: u64,
+    pub discarded_bytes: u64,
+    pub framing_errors: u64,
+    pub last_loss_ms: Option<u64>,
+}
+
+impl LossTotals {
+    fn add(&mut self, stream: &StreamStats) {
+        self.gaps += stream.reassembly.gaps;
+        self.gap_bytes += stream.reassembly.gap_bytes;
+        self.limit_resets += stream.reassembly.limit_resets;
+        self.resyncs += stream.framing.resyncs;
+        self.discarded_bytes += stream.framing.discarded_bytes;
+        self.framing_errors += stream.framing.errors;
+        self.last_loss_ms = self.last_loss_ms.max(stream.last_loss_ms);
+    }
+
+    /// What the meter tells about the capture of an encounter that started at `since_ms`.
+    /// Loss times are capture times, the same clock as the hits.
+    pub fn state(&self, since_ms: Option<u64>) -> CaptureState {
+        CaptureState {
+            lossy: self
+                .last_loss_ms
+                .zip(since_ms)
+                .is_some_and(|(loss, since)| loss >= since),
+            gaps: self.gaps,
+            gap_bytes: self.gap_bytes,
+            resyncs: self.resyncs,
+            discarded_bytes: self.discarded_bytes,
+            last_loss_ms: self.last_loss_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CaptureState {
+    /// Frames of the current encounter may be missing.
+    pub lossy: bool,
+    pub gaps: u64,
+    pub gap_bytes: u64,
+    pub resyncs: u64,
+    pub discarded_bytes: u64,
+    pub last_loss_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FlowReport {
+    #[serde(flatten)]
+    pub flow: FlowKey,
+    pub status: FlowStatus,
+    /// Decoded enough frames that a framing error is recovered from instead of failing it.
+    pub established: bool,
+    pub resyncing: bool,
+    pub segments: u64,
+    pub bytes: u64,
+    pub frames: u64,
+    pub records: u64,
+    #[serde(flatten)]
+    pub stream: StreamStats,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CaptureDiagnostics {
+    pub totals: LossTotals,
+    /// The game flows still open.
+    pub flows: Vec<FlowReport>,
+}
+
+/// What the capture thread last published about the game flows, for the meter to read.
+#[derive(Debug, Clone, Default)]
+pub struct CaptureHealth(Arc<Mutex<CaptureDiagnostics>>);
+
+impl CaptureHealth {
+    pub fn totals(&self) -> LossTotals {
+        self.0
+            .lock()
+            .map(|diagnostics| diagnostics.totals)
+            .unwrap_or_default()
+    }
+
+    pub fn diagnostics(&self) -> CaptureDiagnostics {
+        self.0
+            .lock()
+            .map(|diagnostics| diagnostics.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn publish(&self, diagnostics: CaptureDiagnostics) {
+        if let Ok(mut published) = self.0.lock() {
+            *published = diagnostics;
+        }
+    }
+}
+
 /// Starts the capture thread and reports which data source the app ended up with.
 pub fn start(
     recording_dir: PathBuf,
     record: Arc<AtomicBool>,
     show_others: Arc<AtomicBool>,
     events: mpsc::Sender<FeedMessage>,
+    health: CaptureHealth,
 ) -> Mode {
     let tracker = FlowTracker::new(
         Recorder::new(recording_dir, record),
         CombatFeed::new(events, show_others),
+        health,
     );
 
     if let Some(path) = std::env::var_os(TRACE_ENV).map(PathBuf::from) {
@@ -170,8 +277,9 @@ fn run(mut source: impl PacketSource, tracker: &mut FlowTracker) {
     log::info!("capture: thread finished, skipped packets={skipped_packets}");
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FlowStatus {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowStatus {
     Unknown,
     Game,
     Tls,
@@ -194,7 +302,10 @@ struct FlowState {
     bytes: u64,
     frames: u64,
     known_frames: u64,
-    gaps: u64,
+    // Read after every push, so the counters outlive a decoder that is dropped.
+    stream: StreamStats,
+    established: bool,
+    resyncing: bool,
     recorded_bytes: u64,
     opcodes: HashMap<[u8; 2], OpcodeStats>,
     records: u64,
@@ -216,7 +327,9 @@ impl FlowState {
             bytes: 0,
             frames: 0,
             known_frames: 0,
-            gaps: 0,
+            stream: StreamStats::default(),
+            established: false,
+            resyncing: false,
             recorded_bytes: 0,
             opcodes: HashMap::new(),
             records: 0,
@@ -283,6 +396,30 @@ impl FlowState {
             .collect()
     }
 
+    fn read_stream(&mut self, flow: &FlowKey) {
+        if let Some(decoder) = &self.decoder {
+            self.stream = decoder.totals();
+            if let Some(diagnostics) = decoder.flow_diagnostics(flow) {
+                self.established = diagnostics.established;
+                self.resyncing = diagnostics.resyncing;
+            }
+        }
+    }
+
+    fn report(&self, flow: FlowKey) -> FlowReport {
+        FlowReport {
+            flow,
+            status: self.status,
+            established: self.established,
+            resyncing: self.resyncing,
+            segments: self.segments,
+            bytes: self.bytes,
+            frames: self.frames,
+            records: self.records,
+            stream: self.stream,
+        }
+    }
+
     fn describe(&self, flow: FlowKey) -> String {
         let mut opcodes: Vec<_> = self.opcodes.iter().collect();
         opcodes.sort_by(|left, right| right.1.count.cmp(&left.1.count).then(left.0.cmp(right.0)));
@@ -297,20 +434,39 @@ impl FlowState {
             })
             .collect();
         format!(
-            "{} -> :{} status={:?} segments={} bytes={} frames={} gaps={} records={} undecoded={} distinct_opcodes={} top=[{}]",
+            "{} -> :{} status={:?} segments={} bytes={} frames={} {} records={} undecoded={} distinct_opcodes={} top=[{}]",
             flow.source,
             flow.destination.port(),
             self.status,
             self.segments,
             self.bytes,
             self.frames,
-            self.gaps,
+            describe_losses(&self.stream),
             self.records,
             self.undecoded.values().sum::<u32>(),
             self.opcodes.len(),
             listed.join(" ")
         )
     }
+}
+
+fn describe_losses(stream: &StreamStats) -> String {
+    let mut totals = LossTotals::default();
+    totals.add(stream);
+    describe_totals(&totals)
+}
+
+fn describe_totals(totals: &LossTotals) -> String {
+    format!(
+        "gaps={} gap_bytes={} limit_resets={} resyncs={} discarded_bytes={} framing_errors={} last_loss_ms={:?}",
+        totals.gaps,
+        totals.gap_bytes,
+        totals.limit_resets,
+        totals.resyncs,
+        totals.discarded_bytes,
+        totals.framing_errors,
+        totals.last_loss_ms
+    )
 }
 
 // The framer only recognises TLS handshake records. A flow joined after its handshake
@@ -323,17 +479,45 @@ struct FlowTracker {
     flows: HashMap<FlowKey, FlowState>,
     recorder: Recorder,
     feed: CombatFeed,
+    health: CaptureHealth,
+    closed_game: LossTotals,
+    game_seen: bool,
     last_report_ms: u64,
 }
 
 impl FlowTracker {
-    fn new(recorder: Recorder, feed: CombatFeed) -> Self {
+    fn new(recorder: Recorder, feed: CombatFeed, health: CaptureHealth) -> Self {
         Self {
             flows: HashMap::new(),
             recorder,
             feed,
+            health,
+            closed_game: LossTotals::default(),
+            game_seen: false,
             last_report_ms: 0,
         }
+    }
+
+    fn game_totals(&self) -> LossTotals {
+        let mut totals = self.closed_game;
+        for state in self.flows.values().filter(|state| state.was_game) {
+            totals.add(&state.stream);
+        }
+        totals
+    }
+
+    fn publish(&self) {
+        let mut flows: Vec<FlowReport> = self
+            .flows
+            .iter()
+            .filter(|(_, state)| state.was_game)
+            .map(|(flow, state)| state.report(*flow))
+            .collect();
+        flows.sort_by_key(|report| (report.flow.source, report.flow.destination));
+        self.health.publish(CaptureDiagnostics {
+            totals: self.game_totals(),
+            flows,
+        });
     }
 
     fn push(&mut self, segment: CapturedSegment) {
@@ -359,6 +543,9 @@ impl FlowTracker {
 
         let mut stop_decoding = None;
         let mut decoded = Vec::new();
+        let mut given_up = Vec::new();
+        let losses_before = state.stream.last_loss_ms;
+        let was_game = state.was_game;
         if state.segments == 1 && looks_like_tls(&segment.payload) {
             state.status = FlowStatus::Tls;
             state.decoder = None;
@@ -372,7 +559,11 @@ impl FlowTracker {
                                 state.count_frame(frame.opcode, frame.payload.len());
                                 decoded.extend(state.decode(&frame, now_ms));
                             }
-                            SessionEvent::Gap { .. } => state.gaps += 1,
+                            SessionEvent::Gap {
+                                expected_sequence,
+                                received_sequence,
+                                ..
+                            } => given_up.push(received_sequence.wrapping_sub(expected_sequence)),
                             SessionEvent::TlsRecord { .. } if state.frames == 0 => {
                                 stop_decoding = Some(FlowStatus::Tls);
                             }
@@ -390,6 +581,17 @@ impl FlowTracker {
                 }
             }
         }
+        state.read_stream(&flow);
+        for bytes in given_up {
+            if state.was_game {
+                log::info!(
+                    "capture: game flow {} gave up {bytes} bytes after waiting {GAP_TIMEOUT_MS} ms for them",
+                    flow.source
+                );
+            } else {
+                log::debug!("capture: flow {} gave up {bytes} bytes", flow.source);
+            }
+        }
         if let Some(status) = stop_decoding {
             state.status = status;
             state.decoder = None;
@@ -402,17 +604,34 @@ impl FlowTracker {
             state.was_game = true;
             log::info!("capture: game flow candidate: {}", state.describe(flow));
         }
+        let lost = state.was_game && state.stream.last_loss_ms != losses_before;
+        if lost {
+            log::info!(
+                "capture: game flow {} lost data: {}",
+                flow.source,
+                describe_losses(&state.stream)
+            );
+        }
+        let republish = lost || state.was_game != was_game;
+        self.game_seen |= state.was_game;
         match state.status {
             FlowStatus::Game => self.feed.apply(state.pending.drain(..).chain(decoded)),
             FlowStatus::Unknown => state.pending.extend(decoded),
             FlowStatus::Tls | FlowStatus::Failed => {}
         }
 
-        if closing
-            && let Some(state) = self.flows.remove(&flow)
-            && state.is_reportable()
-        {
-            log::info!("capture: flow closed: {}", state.describe(flow));
+        let mut closed_game = false;
+        if closing && let Some(state) = self.flows.remove(&flow) {
+            if state.is_reportable() {
+                log::info!("capture: flow closed: {}", state.describe(flow));
+            }
+            if state.was_game {
+                self.closed_game.add(&state.stream);
+                closed_game = true;
+            }
+        }
+        if republish || closed_game {
+            self.publish();
         }
         if now_ms.saturating_sub(self.last_report_ms) >= REPORT_INTERVAL_MS {
             self.report(now_ms);
@@ -437,6 +656,13 @@ impl FlowTracker {
             counts[FlowStatus::Failed as usize],
             self.recorder.is_open()
         );
+        if self.game_seen {
+            log::info!(
+                "capture: game flow losses {}",
+                describe_totals(&self.game_totals())
+            );
+        }
+        self.publish();
         self.recorder.flush();
     }
 
@@ -455,6 +681,11 @@ impl FlowTracker {
                 log::info!("capture: final: {}", state.describe(*flow));
             }
         }
+        log::info!(
+            "capture: final game flow losses {}",
+            describe_totals(&self.game_totals())
+        );
+        self.publish();
         self.recorder.close();
     }
 }
@@ -611,8 +842,27 @@ mod tests {
         let tracker = FlowTracker::new(
             Recorder::new(dir, Arc::new(AtomicBool::new(record))),
             CombatFeed::new(sink, Arc::new(AtomicBool::new(true))),
+            CaptureHealth::default(),
         );
         (tracker, events)
+    }
+
+    fn game_stream(tracker: &mut FlowTracker) -> Stream {
+        let mut stream = Stream::new("203.0.113.7:13328");
+        for _ in 0..40 {
+            tracker.push(stream.segment(hit(90, 100, 50)));
+        }
+        assert_eq!(tracker.flows[&stream.flow].status, FlowStatus::Game);
+        stream
+    }
+
+    fn loss_on_a_game_flow(tracker: &mut FlowTracker) -> Stream {
+        let mut stream = game_stream(tracker);
+        stream.sequence = stream.sequence.wrapping_add(100);
+        tracker.push(stream.segment(hit(90, 100, 60)));
+        stream.timestamp_ms += GAP_TIMEOUT_MS;
+        tracker.push(stream.segment(hit(90, 100, 70)));
+        stream
     }
 
     fn local_player(actor: u8, name: &str, job: u8) -> Vec<u8> {
@@ -769,6 +1019,88 @@ mod tests {
     }
 
     #[test]
+    fn bytes_given_up_on_a_game_flow_are_a_loss_the_meter_can_see() {
+        let mut tracker = tracker(scratch_dir("gap"), false);
+        let stream = loss_on_a_game_flow(&mut tracker);
+
+        let state = &tracker.flows[&stream.flow];
+        assert_eq!(state.status, FlowStatus::Game);
+        let reassembly = state.stream.reassembly;
+        assert_eq!((reassembly.gaps, reassembly.gap_bytes), (1, 100));
+        let totals = tracker.health.totals();
+        assert_eq!((totals.gaps, totals.gap_bytes), (1, 100));
+        assert_eq!(totals.last_loss_ms, Some(stream.timestamp_ms - 1));
+    }
+
+    #[test]
+    fn established_game_flow_resynchronises_after_a_framing_error() {
+        let mut tracker = tracker(scratch_dir("resync"), false);
+        let mut stream = game_stream(&mut tracker);
+        tracker.push(stream.segment(vec![0x02, 0xAA, 0xBB]));
+        for damage in [60, 70, 80] {
+            tracker.push(stream.segment(hit(90, 100, damage)));
+        }
+
+        let state = &tracker.flows[&stream.flow];
+        assert_eq!(state.status, FlowStatus::Game);
+        assert!(state.decoder.is_some());
+        assert_eq!(state.stream.framing.errors, 1);
+        assert_eq!(state.stream.framing.resyncs, 1);
+        let totals = tracker.health.totals();
+        assert_eq!((totals.framing_errors, totals.resyncs), (1, 1));
+        assert!(totals.last_loss_ms.is_some());
+    }
+
+    #[test]
+    fn diagnostics_list_game_flows_and_keep_the_losses_of_closed_ones() {
+        let mut tracker = tracker(scratch_dir("diagnostics"), false);
+        let mut stream = loss_on_a_game_flow(&mut tracker);
+        let mut other = Stream::new("203.0.113.9:9000");
+        tracker.push(other.segment(frame([0xAA, 0xBB], &[1, 2, 3])));
+
+        let diagnostics = tracker.health.diagnostics();
+        assert_eq!(diagnostics.flows.len(), 1);
+        let flow = &diagnostics.flows[0];
+        assert_eq!((flow.flow, flow.status), (stream.flow, FlowStatus::Game));
+        assert_eq!(flow.stream.reassembly.gaps, 1);
+        assert!(flow.established);
+
+        let mut closing = stream.segment(Vec::new());
+        closing.flags.fin = true;
+        tracker.push(closing);
+        let diagnostics = tracker.health.diagnostics();
+        assert!(diagnostics.flows.is_empty());
+        assert_eq!(diagnostics.totals.gaps, 1);
+    }
+
+    #[test]
+    fn encounter_is_lossy_when_the_last_loss_is_at_or_after_its_start() {
+        let totals = LossTotals {
+            gaps: 1,
+            gap_bytes: 100,
+            last_loss_ms: Some(5_000),
+            ..LossTotals::default()
+        };
+
+        assert!(totals.state(Some(4_000)).lossy);
+        assert!(totals.state(Some(5_000)).lossy);
+        assert!(!totals.state(Some(5_001)).lossy);
+        assert!(!totals.state(None).lossy, "nothing is being counted");
+        assert!(!LossTotals::default().state(Some(0)).lossy);
+        assert_eq!(
+            totals.state(Some(4_000)),
+            CaptureState {
+                lossy: true,
+                gaps: 1,
+                gap_bytes: 100,
+                resyncs: 0,
+                discarded_bytes: 0,
+                last_loss_ms: Some(5_000),
+            }
+        );
+    }
+
+    #[test]
     fn invalid_framing_fails_the_flow_without_panicking() {
         let mut tracker = tracker(scratch_dir("failed"), false);
         let mut stream = Stream::new("203.0.113.9:9000");
@@ -779,6 +1111,10 @@ mod tests {
         let state = &tracker.flows[&stream.flow];
         assert_eq!(state.status, FlowStatus::Failed);
         assert_eq!(state.segments, 2);
+        assert_eq!(
+            state.stream.framing.errors, 1,
+            "counters are read before the decoder goes"
+        );
     }
 
     #[test]

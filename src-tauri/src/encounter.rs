@@ -293,6 +293,14 @@ impl Encounter {
         self.boss.as_ref()
     }
 
+    /// The first hit of the encounter, counted or not.
+    pub fn started_at_ms(&self, snapshot: &EncounterSnapshot) -> Option<u64> {
+        match (snapshot.started_at_ms, self.pulled_at_ms) {
+            (Some(counted), Some(pulled)) => Some(counted.min(pulled)),
+            (counted, pulled) => counted.or(pulled),
+        }
+    }
+
     /// The encounter is about a training dummy.
     pub fn dummy(&self) -> bool {
         self.boss.as_ref().is_some_and(|boss| boss.dummy)

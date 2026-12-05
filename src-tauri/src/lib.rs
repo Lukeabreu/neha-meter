@@ -39,11 +39,16 @@ struct AppState {
     local_player: Mutex<Option<String>>,
     paused: AtomicBool,
     generation: AtomicU64,
+    // `None` without a capture to watch, as in the demo.
+    capture: Option<live::CaptureHealth>,
 }
 
 impl AppState {
-    fn new(origin: EncounterOrigin) -> Self {
-        Self::with_encounter(origin, Encounter::new(origin))
+    fn new(origin: EncounterOrigin, capture: Option<live::CaptureHealth>) -> Self {
+        Self {
+            capture,
+            ..Self::with_encounter(origin, Encounter::new(origin))
+        }
     }
 
     #[cfg(test)]
@@ -58,6 +63,7 @@ impl AppState {
             local_player: Mutex::new(local_player),
             paused: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            capture: None,
         }
     }
 
@@ -65,6 +71,10 @@ impl AppState {
         let now_ms = now_ms();
         let snapshot = encounter.snapshot(now_ms);
         let (time_to_kill_ms, enrage) = encounter.outlook(&snapshot, now_ms);
+        let capture = self
+            .capture
+            .as_ref()
+            .map(|capture| capture.totals().state(encounter.started_at_ms(&snapshot)));
         MeterUpdate {
             snapshot,
             local_player: self
@@ -77,6 +87,7 @@ impl AppState {
             time_to_kill_ms,
             enrage,
             dummy: encounter.dummy(),
+            capture,
         }
     }
 }
@@ -95,6 +106,7 @@ struct MeterUpdate {
     time_to_kill_ms: Option<u64>,
     enrage: Option<Enrage>,
     dummy: bool,
+    capture: Option<live::CaptureState>,
 }
 
 #[derive(Debug)]
@@ -238,6 +250,11 @@ fn reset_meter(state: tauri::State<'_, AppState>) -> Result<MeterUpdate, String>
     let generation = state.generation.fetch_add(1, Ordering::Relaxed) + 1;
     log::info!("reset_meter: generation={generation}");
     Ok(snapshot)
+}
+
+#[tauri::command]
+fn get_capture_diagnostics(state: tauri::State<'_, AppState>) -> Option<live::CaptureDiagnostics> {
+    state.capture.as_ref().map(live::CaptureHealth::diagnostics)
 }
 
 #[tauri::command]
@@ -716,11 +733,13 @@ pub fn run() {
             // The capture thread may decode events before the meter state exists, so
             // they wait in the channel until the feed thread starts.
             let (events, incoming) = mpsc::channel();
+            let capture = live::CaptureHealth::default();
             let mode = live::start(
                 app.path().app_log_dir()?,
                 record.clone(),
                 show_others.clone(),
                 events,
+                capture.clone(),
             );
             let origin = match &mode {
                 live::Mode::Live => {
@@ -736,7 +755,8 @@ pub fn run() {
                     EncounterOrigin::Demo
                 }
             };
-            app.manage(AppState::new(origin));
+            let capture = (origin != EncounterOrigin::Demo).then_some(capture);
+            app.manage(AppState::new(origin, capture));
             build_tray(app, &mode, record, show_others)?;
             if matches!(mode, live::Mode::Demo(_)) {
                 start_demo(app.handle().clone());
@@ -747,6 +767,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            get_capture_diagnostics,
             reset_meter,
             toggle_pause,
             set_clickthrough,
@@ -1104,6 +1125,38 @@ mod tests {
             Some("Training Scarecrow")
         );
         assert_eq!(updates[0].enrage, None);
+    }
+
+    #[test]
+    fn update_tells_whether_the_encounter_lost_capture_data() {
+        let capture = live::CaptureHealth::default();
+        capture.publish(live::CaptureDiagnostics {
+            totals: live::LossTotals {
+                gaps: 1,
+                gap_bytes: 64,
+                last_loss_ms: Some(1_500),
+                ..live::LossTotals::default()
+            },
+            flows: Vec::new(),
+        });
+        let watched = AppState {
+            capture: Some(capture),
+            ..state(EncounterOrigin::Replay, NEVER)
+        };
+
+        let hit_before_the_loss = burst(&watched, vec![hit(1_000, 100)]);
+        let capture = hit_before_the_loss[0].capture.unwrap();
+        assert!(capture.lossy);
+        assert_eq!((capture.gaps, capture.gap_bytes), (1, 64));
+
+        let hit_after_the_loss = burst(&watched, vec![hit(2_000, 100)]);
+        assert!(!hit_after_the_loss.last().unwrap().capture.unwrap().lossy);
+
+        let without_capture = burst(
+            &state(EncounterOrigin::Replay, NEVER),
+            vec![hit(1_000, 100)],
+        );
+        assert_eq!(without_capture[0].capture, None);
     }
 
     #[test]
