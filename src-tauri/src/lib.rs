@@ -1,4 +1,5 @@
 mod combat;
+mod dummy;
 mod encounter;
 mod live;
 mod logging;
@@ -49,6 +50,9 @@ const DEMO_DYING_PLAYER: usize = 2;
 // Bursts of hits are folded into one snapshot per interval; the first hit after a quiet
 // spell is still emitted at once.
 const FEED_MIN_INTERVAL: Duration = Duration::from_millis(100);
+// Without a hit the windows would show the rates of the last one until the next came.
+const FEED_HEARTBEAT: Duration = Duration::from_secs(1);
+const DUMMY_RUNS_FILE: &str = "dummy_runs.json";
 
 struct AppState {
     encounter: Mutex<Encounter>,
@@ -103,6 +107,7 @@ impl AppState {
             time_to_kill_ms,
             enrage,
             dummy: encounter.dummy(),
+            dummy_run: encounter.dummy_run(now_ms),
             capture,
             map: encounter.map().cloned(),
         }
@@ -181,6 +186,8 @@ struct MeterUpdate {
     time_to_kill_ms: Option<u64>,
     enrage: Option<Enrage>,
     dummy: bool,
+    /// The dummy run on screen: running, or the result of the one that ended.
+    dummy_run: Option<dummy::RunView>,
     capture: Option<live::CaptureState>,
     map: Option<MapView>,
 }
@@ -473,6 +480,81 @@ fn toggle_pause(state: tauri::State<'_, AppState>) -> bool {
     let paused = !state.paused.fetch_xor(true, Ordering::Relaxed);
     log::info!("toggle_pause: paused={paused}");
     paused
+}
+
+fn with_encounter<T>(
+    state: &AppState,
+    command: &str,
+    run: impl FnOnce(&mut Encounter) -> Result<T, String>,
+) -> Result<T, String> {
+    logging::command_result(
+        command,
+        state
+            .encounter
+            .lock()
+            .map_err(|error| error.to_string())
+            .and_then(|mut encounter| run(&mut encounter)),
+    )
+}
+
+#[tauri::command]
+fn get_dummy_settings(state: tauri::State<'_, AppState>) -> Result<dummy::Settings, String> {
+    with_encounter(&state, "get_dummy_settings", |encounter| {
+        Ok(encounter.runs().settings().clone())
+    })
+}
+
+/// The best and the last run of the local character at the chosen length.
+#[tauri::command]
+fn get_dummy_records(state: tauri::State<'_, AppState>) -> Result<dummy::Records, String> {
+    with_encounter(&state, "get_dummy_records", |encounter| {
+        Ok(encounter.runs().records())
+    })
+}
+
+#[tauri::command]
+fn set_dummy_auto(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<dummy::Settings, String> {
+    log::info!("set_dummy_auto: enabled={enabled}");
+    let (settings, cancelled) = with_encounter(&state, "set_dummy_auto", |encounter| {
+        let cancelled = encounter
+            .set_dummy_auto(enabled)
+            .then(|| state.update(encounter));
+        Ok((encounter.runs().settings().clone(), cancelled))
+    })?;
+    if let Some(update) = cancelled {
+        logging::warn_on_error("set_dummy_auto: emit", app.emit("encounter-update", update));
+    }
+    Ok(settings)
+}
+
+/// `seconds` is 60, 120, 180 or 300, or null for a run without a time limit. A run under
+/// way keeps the length it started with.
+#[tauri::command]
+fn set_dummy_run_length(
+    state: tauri::State<'_, AppState>,
+    seconds: Option<u32>,
+) -> Result<dummy::Settings, String> {
+    log::info!("set_dummy_run_length: seconds={seconds:?}");
+    with_encounter(&state, "set_dummy_run_length", |encounter| {
+        encounter.runs_mut().set_length(seconds)?;
+        Ok(encounter.runs().settings().clone())
+    })
+}
+
+/// The label of the runs that start from now on.
+#[tauri::command]
+fn set_dummy_label(
+    state: tauri::State<'_, AppState>,
+    label: String,
+) -> Result<dummy::Settings, String> {
+    with_encounter(&state, "set_dummy_label", |encounter| {
+        encounter.runs_mut().set_label(&label);
+        Ok(encounter.runs().settings().clone())
+    })
 }
 
 fn meter_window(app: &AppHandle) -> Result<WebviewWindow, String> {
@@ -802,25 +884,32 @@ fn start_feed(app: AppHandle, incoming: mpsc::Receiver<combat::FeedMessage>) {
         .spawn(move || {
             let mut emit_failing = false;
             log::info!("combat feed started");
-            let applied = run_feed(
-                &app.state::<AppState>(),
-                &incoming,
-                FEED_MIN_INTERVAL,
-                |update| {
-                    let emitted = app.emit("encounter-update", update);
-                    match (&emitted, emit_failing) {
-                        (Err(error), false) => log::warn!("combat feed: emit failed: {error}"),
-                        (Ok(()), true) => log::info!("combat feed: emit recovered"),
-                        _ => {}
-                    }
-                    emit_failing = emitted.is_err();
-                },
-            );
+            let pace = Pace {
+                min_interval: FEED_MIN_INTERVAL,
+                heartbeat: FEED_HEARTBEAT,
+            };
+            let applied = run_feed(&app.state::<AppState>(), &incoming, pace, |update| {
+                let emitted = app.emit("encounter-update", update);
+                match (&emitted, emit_failing) {
+                    (Err(error), false) => log::warn!("combat feed: emit failed: {error}"),
+                    (Ok(()), true) => log::info!("combat feed: emit recovered"),
+                    _ => {}
+                }
+                emit_failing = emitted.is_err();
+            });
             log::info!("combat feed: capture ended, events applied={applied}");
         });
     if let Err(error) = spawned {
         log::error!("combat feed: thread did not start: {error}");
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    /// Bursts of hits are folded into one snapshot per interval.
+    min_interval: Duration,
+    /// A running encounter is shown again this often while no hit comes.
+    heartbeat: Duration,
 }
 
 /// Applies what the capture decodes, in the order it was decoded, until the capture goes
@@ -829,16 +918,17 @@ fn start_feed(app: AppHandle, incoming: mpsc::Receiver<combat::FeedMessage>) {
 fn run_feed(
     state: &AppState,
     incoming: &mpsc::Receiver<combat::FeedMessage>,
-    min_interval: Duration,
+    pace: Pace,
     mut emit: impl FnMut(MeterUpdate),
 ) -> u64 {
     let mut applied: u64 = 0;
     let mut quiet_at: Option<Instant> = None;
+    let mut run_at: Option<Instant> = None;
+    let mut beat_at: Option<Instant> = None;
     loop {
-        let received = match quiet_at {
-            Some(deadline) => {
-                incoming.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            }
+        let wake = [quiet_at, run_at, beat_at].into_iter().flatten().min();
+        let received = match wake {
+            Some(wake) => incoming.recv_timeout(wake.saturating_duration_since(Instant::now())),
             None => incoming
                 .recv()
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
@@ -846,9 +936,29 @@ fn run_feed(
         let first = match received {
             Ok(first) => first,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                quiet_at = None;
-                if let Some(update) = end_encounter(state) {
+                let now = Instant::now();
+                let due = |at: &mut Option<Instant>| {
+                    let due = at.is_some_and(|at| at <= now);
+                    if due {
+                        *at = None;
+                    }
+                    due
+                };
+                if due(&mut run_at)
+                    && let Some(update) = expire_run(state)
+                {
                     emit(update);
+                }
+                if due(&mut quiet_at)
+                    && let Some(update) = end_encounter(state)
+                {
+                    emit(update);
+                }
+                if due(&mut beat_at)
+                    && let Some(update) = beat(state)
+                {
+                    emit(update);
+                    beat_at = Some(now + pace.heartbeat);
                 }
                 continue;
             }
@@ -878,6 +988,10 @@ fn run_feed(
             if (hit_seen || changed) && !paused {
                 updates.push(state.update(&encounter));
             }
+            // The run's deadline is on the capture's clock, which the newest message is
+            // taken to have just told.
+            run_at = encounter.run_due_in().map(|due| Instant::now() + due);
+            beat_at = encounter.ticking().then(|| Instant::now() + pace.heartbeat);
         }
         if updates.is_empty() {
             continue;
@@ -885,7 +999,7 @@ fn run_feed(
         for update in updates {
             emit(update);
         }
-        thread::sleep(min_interval);
+        thread::sleep(pace.min_interval);
     }
     // No hit can follow a capture that is gone, so there is nothing to wait for.
     if let Some(update) = end_encounter(state) {
@@ -913,11 +1027,16 @@ fn apply_message(
     updates: &mut Vec<MeterUpdate>,
 ) -> Applied {
     let mut seen = Applied::default();
+    if let Some(timestamp_ms) = message.timestamp_ms() {
+        seen.changed |= advance_run(state, encounter, timestamp_ms, updates);
+    }
     match message {
         combat::FeedMessage::Hits(hits) => {
             for hit in hits {
-                match encounter.observe(hit.timestamp_ms, hit.boss.as_ref()) {
-                    Observed::Held => continue,
+                seen.changed |= advance_run(state, encounter, hit.timestamp_ms, updates);
+                let counted = hit.event.is_some() && !paused;
+                match encounter.observe_hit(&hit, counted) {
+                    Observed::Held | Observed::LeftOut => continue,
                     // The windows restart their clocks on the idle-to-active
                     // change, so they are shown the cleared meter before the
                     // first new hit.
@@ -979,13 +1098,44 @@ fn apply_message(
             by,
             ..
         } => seen.changed |= encounter.stagger(id, gauge, drop, by),
+        combat::FeedMessage::OutsideBuff { on, .. } => {
+            encounter.runs_mut().set_outside_buffed(on);
+            seen.changed = encounter.runs().running();
+        }
         combat::FeedMessage::LocalPlayer(name) => {
+            encounter.runs_mut().set_character(name.clone());
             if let Ok(mut local_player) = state.local_player.lock() {
                 *local_player = Some(name);
             }
         }
     }
     seen
+}
+
+/// Moves the dummy run's clock. A run that ended is shown as it ended, before what
+/// follows makes something else of the meter.
+fn advance_run(
+    state: &AppState,
+    encounter: &mut Encounter,
+    timestamp_ms: u64,
+    updates: &mut Vec<MeterUpdate>,
+) -> bool {
+    let ended = encounter.advance(timestamp_ms);
+    if ended {
+        updates.push(state.update(encounter));
+    }
+    ended
+}
+
+fn expire_run(state: &AppState) -> Option<MeterUpdate> {
+    let mut encounter = state.encounter.lock().ok()?;
+    encounter.expire_run().then(|| state.update(&encounter))
+}
+
+/// The encounter as the clock made it since its last hit, when its rates move with it.
+fn beat(state: &AppState) -> Option<MeterUpdate> {
+    let encounter = state.encounter.lock().ok()?;
+    (encounter.ticking() && !state.paused.load(Ordering::Relaxed)).then(|| state.update(&encounter))
 }
 
 fn end_encounter(state: &AppState) -> Option<MeterUpdate> {
@@ -1029,7 +1179,18 @@ pub fn run() {
                 }
             };
             let capture = (origin != EncounterOrigin::Demo).then_some(capture);
-            app.manage(AppState::new(origin, capture));
+            let state = AppState::new(origin, capture);
+            match app.path().app_data_dir() {
+                Ok(dir) => {
+                    if let Ok(mut encounter) = state.encounter.lock() {
+                        encounter.runs_mut().open(dir.join(DUMMY_RUNS_FILE));
+                    }
+                }
+                Err(error) => log::warn!(
+                    "dummy runs: no data directory, runs are kept until the app closes: {error}"
+                ),
+            }
+            app.manage(state);
             build_tray(app, &mode, record, show_others)?;
             if matches!(mode, live::Mode::Demo(_)) {
                 start_demo(app.handle().clone());
@@ -1043,6 +1204,11 @@ pub fn run() {
             get_capture_diagnostics,
             reset_meter,
             toggle_pause,
+            get_dummy_settings,
+            get_dummy_records,
+            set_dummy_auto,
+            set_dummy_run_length,
+            set_dummy_label,
             set_clickthrough,
             enable_aot,
             disable_aot,
@@ -1078,11 +1244,16 @@ pub fn run() {
 mod tests {
     use encounter::{Hit, Timing};
     use neha_core::MeterStatus;
+    use neha_protocol::{CombatRecord, DamageRecord, HealthRecord, IdentityRecord, SpawnRecord};
 
     use super::*;
 
     const NEVER: Duration = Duration::from_secs(3_600);
     const SOON: Duration = Duration::from_millis(30);
+    const UNPACED: Pace = Pace {
+        min_interval: Duration::ZERO,
+        heartbeat: NEVER,
+    };
     const AULDOR: u64 = 17_953;
 
     fn timing(quiet: Duration, wipe: Duration) -> Timing {
@@ -1122,6 +1293,7 @@ mod tests {
         combat::FeedMessage::Hits(vec![Hit {
             timestamp_ms,
             boss: None,
+            own: true,
             event: Some(event(timestamp_ms, damage)),
         }])
     }
@@ -1130,6 +1302,7 @@ mod tests {
         combat::FeedMessage::Hits(vec![Hit {
             timestamp_ms,
             boss: Some(boss(id)),
+            own: true,
             event: Some(event(timestamp_ms, damage)),
         }])
     }
@@ -1152,7 +1325,7 @@ mod tests {
         let mut updates = Vec::new();
         thread::scope(|scope| {
             scope.spawn(move || send(sender, seen_ended));
-            run_feed(state, &incoming, Duration::ZERO, |update| {
+            run_feed(state, &incoming, UNPACED, |update| {
                 let _ = ended.send(update.ended);
                 updates.push((
                     update.snapshot.status,
@@ -1172,9 +1345,7 @@ mod tests {
         }
         drop(sender);
         let mut updates = Vec::new();
-        run_feed(state, &incoming, Duration::ZERO, |update| {
-            updates.push(update)
-        });
+        run_feed(state, &incoming, UNPACED, |update| updates.push(update));
         updates
     }
 
@@ -1254,9 +1425,7 @@ mod tests {
         drop(sender);
 
         let mut updates = Vec::new();
-        let applied = run_feed(&state, &incoming, Duration::ZERO, |update| {
-            updates.push(update)
-        });
+        let applied = run_feed(&state, &incoming, UNPACED, |update| updates.push(update));
 
         assert_eq!(applied, 0);
         assert!(updates.is_empty());
@@ -1344,11 +1513,13 @@ mod tests {
                     Hit {
                         timestamp_ms: 1_000,
                         boss: Some(boss(AULDOR)),
+                        own: true,
                         event: Some(boss_event(1_000)),
                     },
                     Hit {
                         timestamp_ms: 11_000,
                         boss: Some(boss(AULDOR)),
+                        own: true,
                         event: Some(boss_event(11_000)),
                     },
                 ]),
@@ -1389,6 +1560,7 @@ mod tests {
             vec![combat::FeedMessage::Hits(vec![Hit {
                 timestamp_ms: 1_000,
                 boss: Some(scarecrow),
+                own: true,
                 event: Some(event(1_000, 100)),
             }])],
         );
@@ -1399,6 +1571,369 @@ mod tests {
             Some("Training Scarecrow")
         );
         assert_eq!(updates[0].enrage, None);
+    }
+
+    const NEHA: u32 = 300;
+    const KAEL: u32 = 301;
+    const SCARECROW_CODE: u32 = 2_500_075;
+    const FIRST_DUMMY: u32 = 501;
+    const SECOND_DUMMY: u32 = 502;
+
+    fn identity(actor_id: u32, name: &str, local: bool) -> (u64, CombatRecord) {
+        (
+            1,
+            CombatRecord::Identity(IdentityRecord {
+                actor_id,
+                name: name.to_owned(),
+                job: Some(20),
+                local,
+            }),
+        )
+    }
+
+    fn dummy_spawn(actor_id: u32) -> (u64, CombatRecord) {
+        (
+            1,
+            CombatRecord::Spawn(SpawnRecord {
+                actor_id,
+                npc_code: SCARECROW_CODE,
+                boss: false,
+                hp: 1_000,
+                max_hp: 1_000,
+                owner: None,
+            }),
+        )
+    }
+
+    fn damage(
+        timestamp_ms: u64,
+        actor_id: u32,
+        target_id: u32,
+        damage: u32,
+    ) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::Damage(DamageRecord {
+                target_id,
+                actor_id,
+                skill_id: 13_010_000,
+                raw_skill_id: 13_010_000,
+                damage,
+                critical: false,
+                side: None,
+                over_time: false,
+                extra_hits: 0,
+                extra_hit_damage: 0,
+                cast_id: None,
+                actor_heal: 0,
+            }),
+        )
+    }
+
+    fn health(timestamp_ms: u64, actor_id: u32, hp: u32) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::Health(HealthRecord { actor_id, hp }),
+        )
+    }
+
+    /// Two scarecrows side by side, the local player and another one in sight.
+    fn training_ground() -> Vec<(u64, CombatRecord)> {
+        vec![
+            identity(NEHA, "Neha", true),
+            identity(KAEL, "Kael", false),
+            dummy_spawn(FIRST_DUMMY),
+            dummy_spawn(SECOND_DUMMY),
+        ]
+    }
+
+    /// Every update the windows get from decoded records once the capture is gone.
+    fn decoded(
+        state: &AppState,
+        show_others: bool,
+        records: Vec<(u64, CombatRecord)>,
+    ) -> Vec<MeterUpdate> {
+        let (sink, incoming) = mpsc::channel();
+        let mut feed = combat::CombatFeed::new(sink, Arc::new(AtomicBool::new(show_others)));
+        feed.apply(records);
+        drop(feed);
+        let mut updates = Vec::new();
+        run_feed(state, &incoming, UNPACED, |update| updates.push(update));
+        updates
+    }
+
+    fn shown_dummy(update: &MeterUpdate) -> Option<(u64, u64)> {
+        assert!(update.dummy);
+        update.boss.as_ref().map(|boss| (boss.id, boss.hp))
+    }
+
+    #[test]
+    fn header_shows_the_dummy_the_local_player_hits_with_its_health() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let mut records = training_ground();
+        records.extend([
+            damage(1_000, KAEL, FIRST_DUMMY, 600),
+            health(1_000, FIRST_DUMMY, 400),
+            damage(1_100, NEHA, SECOND_DUMMY, 300),
+            health(1_100, SECOND_DUMMY, 700),
+            damage(1_200, KAEL, FIRST_DUMMY, 100),
+            health(1_200, FIRST_DUMMY, 300),
+        ]);
+        let updates = decoded(&state, true, records);
+
+        assert_eq!(
+            shown_dummy(updates.last().unwrap()),
+            Some((u64::from(SECOND_DUMMY), 700))
+        );
+    }
+
+    #[test]
+    fn header_follows_the_local_player_to_another_dummy() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let mut records = training_ground();
+        records.extend([
+            damage(1_000, NEHA, SECOND_DUMMY, 300),
+            health(1_000, SECOND_DUMMY, 700),
+            damage(2_000, NEHA, FIRST_DUMMY, 200),
+            health(2_000, FIRST_DUMMY, 800),
+            health(2_100, SECOND_DUMMY, 1_000),
+        ]);
+        let updates = decoded(&state, false, records);
+
+        let last = updates.last().unwrap();
+        assert_eq!(shown_dummy(last), Some((u64::from(FIRST_DUMMY), 800)));
+        assert_eq!(last.snapshot.total_damage, 500);
+    }
+
+    fn run_of(update: &MeterUpdate) -> Option<(dummy::RunState, bool)> {
+        update
+            .dummy_run
+            .as_ref()
+            .map(|run| (run.state, update.ended))
+    }
+
+    #[test]
+    fn dummy_run_starts_at_the_first_own_hit_and_keeps_other_players_out() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let mut records = training_ground();
+        records.extend([
+            damage(1_000, KAEL, FIRST_DUMMY, 600),
+            damage(1_500, KAEL, 9_001, 50),
+            damage(2_000, NEHA, SECOND_DUMMY, 300),
+            damage(2_100, KAEL, FIRST_DUMMY, 600),
+            damage(2_200, KAEL, 9_001, 50),
+            damage(4_000, NEHA, SECOND_DUMMY, 500),
+        ]);
+        let updates = decoded(&state, true, records);
+
+        let running = updates
+            .iter()
+            .rfind(|update| run_of(update) == Some((dummy::RunState::Running, false)))
+            .expect("a running run was shown");
+        assert_eq!(running.snapshot.total_damage, 800);
+        assert_eq!(running.snapshot.started_at_ms, Some(2_000));
+        let rows: Vec<&str> = running
+            .snapshot
+            .players
+            .iter()
+            .map(|player| player.stats.player.name.as_str())
+            .collect();
+        assert_eq!(rows, ["Neha"]);
+        let run = running.dummy_run.as_ref().unwrap();
+        assert_eq!(
+            (run.length_s, run.elapsed_s, run.dps),
+            (Some(60), 2.0, 400.0)
+        );
+        assert!(run.clean);
+
+        // The capture went away with most of the minute left.
+        let last = updates.last().unwrap();
+        assert_eq!(run_of(last), Some((dummy::RunState::Cancelled, true)));
+        assert_eq!(last.snapshot.total_damage, 800);
+    }
+
+    #[test]
+    fn finished_run_is_kept_and_stays_up_while_others_go_on_hitting() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let mut records = training_ground();
+        records
+            .extend((0..60).map(|second| damage(1_000 + second * 1_000, NEHA, SECOND_DUMMY, 500)));
+        records.extend([
+            damage(61_000, NEHA, SECOND_DUMMY, 500),
+            damage(62_000, KAEL, 9_001, 9_000),
+            damage(63_000, NEHA, SECOND_DUMMY, 500),
+        ]);
+        let updates = decoded(&state, true, records);
+
+        let last = updates.last().unwrap();
+        assert_eq!(run_of(last), Some((dummy::RunState::Finished, true)));
+        assert_eq!(last.snapshot.total_damage, 30_000);
+        assert_eq!(
+            shown_dummy(last).map(|(id, _)| id),
+            Some(u64::from(SECOND_DUMMY))
+        );
+        let json = serde_json::to_value(last).unwrap();
+        assert_eq!(
+            json["dummy_run"],
+            serde_json::json!({
+                "state": "finished",
+                "run_id": "3e8-1",
+                "length_s": 60,
+                "elapsed_s": 60.0,
+                "left_s": 0.0,
+                "label": "",
+                "clean": true,
+                "dps": 500.0,
+                "pace_pct": null,
+                "vs_best_pct": null,
+                "vs_last_pct": null,
+                "new_best": true,
+                "best_dps": null,
+                "last_dps": null,
+            })
+        );
+        let records = state.encounter.lock().unwrap().runs().records();
+        assert_eq!(records.character.as_deref(), Some("Neha"));
+        assert_eq!(records.best_dps, Some(500.0));
+    }
+
+    #[test]
+    fn effect_of_another_player_reaches_the_run_as_not_clean() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let mut records = training_ground();
+        records.extend([
+            damage(1_000, NEHA, SECOND_DUMMY, 300),
+            (
+                1_500,
+                CombatRecord::Buff(neha_protocol::BuffRecord {
+                    target_id: NEHA,
+                    instance: 4,
+                    buff_id: 77,
+                    caster_id: KAEL,
+                    skill_id: None,
+                    duration_ms: 30_000,
+                    ends_at_ms: 0,
+                    change: neha_protocol::BuffChange::Applied,
+                }),
+            ),
+        ]);
+        let updates = decoded(&state, false, records);
+
+        assert!(!updates.last().unwrap().dummy_run.as_ref().unwrap().clean);
+    }
+
+    fn live_runs(idle: Duration) -> AppState {
+        let encounter = Encounter::with_timing(EncounterOrigin::Live, timing(NEVER, NEVER))
+            .with_run_timing(dummy::Timing {
+                idle,
+                ..dummy::Timing::default()
+            });
+        AppState::with_encounter(EncounterOrigin::Live, encounter)
+    }
+
+    fn own_dummy_hit(timestamp_ms: u64, damage: u64) -> combat::FeedMessage {
+        combat::FeedMessage::Hits(vec![Hit {
+            timestamp_ms,
+            boss: Some(Boss {
+                name: "Training Scarecrow".to_owned(),
+                npc_code: SCARECROW_CODE,
+                dummy: true,
+                ..boss(u64::from(SECOND_DUMMY))
+            }),
+            own: true,
+            event: Some(event(timestamp_ms, damage)),
+        }])
+    }
+
+    #[test]
+    fn live_run_is_cancelled_by_its_own_clock_while_the_capture_goes_on() {
+        let state = live_runs(SOON);
+        let mut seen = Vec::new();
+        let (sender, incoming) = mpsc::channel();
+        let (ended, seen_ended) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                sender.send(own_dummy_hit(1_000, 100)).unwrap();
+                wait_for_end(&seen_ended);
+            });
+            run_feed(&state, &incoming, UNPACED, |update| {
+                let _ = ended.send(update.ended);
+                seen.push(run_of(&update));
+            });
+        });
+
+        assert_eq!(
+            seen,
+            [
+                Some((dummy::RunState::Running, false)),
+                Some((dummy::RunState::Cancelled, true))
+            ]
+        );
+    }
+
+    #[test]
+    fn turning_runs_off_cancels_the_one_under_way_and_reset_takes_it_off() {
+        let state = live_runs(NEVER);
+        let mut encounter = state.encounter.lock().unwrap();
+        let mut updates = Vec::new();
+        apply_message(
+            &state,
+            &mut encounter,
+            own_dummy_hit(1_000, 100),
+            false,
+            &mut updates,
+        );
+        assert!(encounter.runs().running());
+
+        assert!(encounter.set_dummy_auto(false));
+        assert_eq!(
+            run_of(&state.update(&encounter)),
+            Some((dummy::RunState::Cancelled, true))
+        );
+        encounter.reset();
+        assert!(state.update(&encounter).dummy_run.is_none());
+
+        apply_message(
+            &state,
+            &mut encounter,
+            own_dummy_hit(90_000, 100),
+            false,
+            &mut updates,
+        );
+        let update = state.update(&encounter);
+        assert!(update.dummy && update.dummy_run.is_none());
+    }
+
+    #[test]
+    fn running_encounter_is_shown_again_while_no_hit_comes() {
+        let state = state(EncounterOrigin::Live, NEVER);
+        let pace = Pace {
+            min_interval: Duration::ZERO,
+            heartbeat: SOON,
+        };
+        let mut durations = Vec::new();
+        let (sender, incoming) = mpsc::channel();
+        let (shown, seen_shown) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                sender.send(hit(now_ms(), 100)).unwrap();
+                for _ in 0..3 {
+                    seen_shown.recv_timeout(PATIENCE).expect("an update");
+                }
+            });
+            run_feed(&state, &incoming, pace, |update| {
+                let _ = shown.send(());
+                durations.push((update.snapshot.duration_ms, update.ended));
+            });
+        });
+
+        let beats: Vec<u64> = durations
+            .iter()
+            .filter(|(_, ended)| !ended)
+            .map(|(duration_ms, _)| *duration_ms)
+            .collect();
+        assert!(beats.len() >= 3, "{durations:?}");
+        assert!(beats.windows(2).all(|pair| pair[0] < pair[1]), "{beats:?}");
     }
 
     #[test]
@@ -1568,7 +2103,7 @@ mod tests {
                 sender.send(boss_hit(1_000, 100, AULDOR)).unwrap();
                 wait_for_end(&seen_ended);
             });
-            run_feed(&state, &incoming, Duration::ZERO, |update| {
+            run_feed(&state, &incoming, UNPACED, |update| {
                 let _ = ended.send(update.ended);
                 tries.push((update.ended, update.cleared, update.boss.is_some()));
             });
@@ -1587,6 +2122,7 @@ mod tests {
                 combat::FeedMessage::Hits(vec![Hit {
                     timestamp_ms: 2_000,
                     boss: Some(boss(AULDOR)),
+                    own: true,
                     event: None,
                 }]),
             ],

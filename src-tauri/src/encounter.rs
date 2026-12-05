@@ -2,7 +2,8 @@
 //! combat or takes its first hit, and closes when the boss dies, leaves combat, the party
 //! wipes, the map changes or the fight goes quiet; anything else is over after a longer
 //! quiet spell, and the next hit starts a fresh encounter. A training dummy opens an
-//! encounter like a boss but ends only like a common one.
+//! encounter like a boss but ends only like a common one, unless a dummy run is on: a run
+//! starts the meter over and ends the encounter by its own clock.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -11,6 +12,8 @@ use neha_core::{
     CombatEvent, EncounterOrigin, EncounterSnapshot, Meter, enrage_countdown, time_to_kill_ms,
 };
 use serde::Serialize;
+
+use crate::dummy::{self, Blow, Routed, Runs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Boss {
@@ -63,8 +66,11 @@ pub struct Enrage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub timestamp_ms: u64,
-    /// The boss that took the hit.
+    /// The boss that took the hit, or the training dummy when the hit is the local
+    /// player's.
     pub boss: Option<Boss>,
+    /// The local player dealt it, itself or through a summon.
+    pub own: bool,
     /// `None` when the hit comes from outside the party: it shows a boss is being
     /// fought and adds nothing to the meter.
     pub event: Option<CombatEvent>,
@@ -96,8 +102,10 @@ pub enum Observed {
     Running,
     /// The hit opened an encounter and what the meter showed before was cleared.
     Fresh,
-    /// The hit landed on a common target while a kill is still on screen.
+    /// The hit landed on a common target while a kill or a dummy run is still on screen.
     Held,
+    /// A dummy run keeps the hit off the meter.
+    LeftOut,
 }
 
 pub struct Encounter {
@@ -110,6 +118,8 @@ pub struct Encounter {
     pulled_at_ms: Option<u64>,
     rage: Option<BossRage>,
     cleared_at_ms: Option<u64>,
+    run_ended_at_ms: Option<u64>,
+    runs: Runs,
     heals_left_out: u64,
     deaths: HashMap<u64, u32>,
     stagger: HashMap<u64, u64>,
@@ -136,6 +146,8 @@ impl Encounter {
             pulled_at_ms: None,
             rage: None,
             cleared_at_ms: None,
+            run_ended_at_ms: None,
+            runs: Runs::new(origin != EncounterOrigin::Replay, dummy::Timing::default()),
             heals_left_out: 0,
             deaths: HashMap::new(),
             stagger: HashMap::new(),
@@ -146,9 +158,118 @@ impl Encounter {
         }
     }
 
+    #[cfg(test)]
+    pub fn with_run_timing(mut self, timing: dummy::Timing) -> Self {
+        self.runs = Runs::new(self.origin != EncounterOrigin::Replay, timing);
+        self
+    }
+
+    pub fn runs(&self) -> &Runs {
+        &self.runs
+    }
+
+    pub fn runs_mut(&mut self) -> &mut Runs {
+        &mut self.runs
+    }
+
     /// Notes when a hit happened and on which boss, whether or not it ends up counted.
     pub fn observe(&mut self, timestamp_ms: u64, boss: Option<&Boss>) -> Observed {
         self.engage(timestamp_ms, boss, "its first hit")
+    }
+
+    /// Notes a hit as `observe` does, after the dummy runs had their say on it. `counted`
+    /// when the meter is about to count it.
+    pub fn observe_hit(&mut self, hit: &Hit, counted: bool) -> Observed {
+        let dummy = hit.boss.as_ref().filter(|boss| boss.dummy);
+        let blow = Blow {
+            timestamp_ms: hit.timestamp_ms,
+            own: hit.own,
+            on_dummy: dummy.is_some(),
+            direct: hit.event.as_ref().is_some_and(|event| !event.over_time),
+            damage: hit
+                .event
+                .as_ref()
+                .filter(|_| counted)
+                .map(|event| event.damage),
+        };
+        let busy = self.boss_fight_running() && !self.quiet_at(hit.timestamp_ms);
+        match (self.runs.route(blow, busy), dummy) {
+            (Routed::LeftOut, _) => Observed::LeftOut,
+            (Routed::Start, Some(dummy)) => {
+                if !self.ended {
+                    self.give_up(self.idle_window());
+                }
+                let shown = self.has_hits() || self.ended || self.boss.is_some();
+                self.reset();
+                self.last_hit_ms = Some(hit.timestamp_ms);
+                self.pull(dummy, hit.timestamp_ms, "a dummy run");
+                self.runs
+                    .start(hit.timestamp_ms, blow.damage.unwrap_or_default());
+                if shown {
+                    Observed::Fresh
+                } else {
+                    Observed::Running
+                }
+            }
+            _ => self.observe(hit.timestamp_ms, hit.boss.as_ref()),
+        }
+    }
+
+    /// Moves the dummy run's clock to a time the capture told of. Returns whether that
+    /// ended the run, and the encounter with it.
+    pub fn advance(&mut self, timestamp_ms: u64) -> bool {
+        match self.runs.advance(timestamp_ms) {
+            Some(ended_at_ms) => {
+                self.end_run(ended_at_ms);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Ends the dummy run as if nothing more came until its deadline. Returns whether one
+    /// was running.
+    pub fn expire_run(&mut self) -> bool {
+        self.runs
+            .deadline_ms()
+            .is_some_and(|deadline| self.advance(deadline))
+    }
+
+    /// How long the running dummy run has before it ends without another hit.
+    pub fn run_due_in(&self) -> Option<Duration> {
+        self.runs.due_in()
+    }
+
+    pub fn dummy_run(&self, now_ms: u64) -> Option<dummy::RunView> {
+        self.runs.view(now_ms)
+    }
+
+    /// Turns dummy runs on or off; off cancels the one under way. Returns whether one was.
+    pub fn set_dummy_auto(&mut self, auto: bool) -> bool {
+        let cancelled = self.runs.set_auto(auto);
+        if cancelled {
+            self.end_run(self.last_hit_ms.unwrap_or_default());
+        }
+        cancelled
+    }
+
+    /// The rates of the encounter fall with the wall clock while no hit comes.
+    pub fn ticking(&self) -> bool {
+        self.origin != EncounterOrigin::Replay && !self.ended && self.has_hits()
+    }
+
+    // The result of a run stays up the way a kill does.
+    fn end_run(&mut self, timestamp_ms: u64) {
+        if !self.ended {
+            self.ended = true;
+            self.run_ended_at_ms = Some(timestamp_ms);
+        }
+    }
+
+    fn quiet_at(&self, timestamp_ms: u64) -> bool {
+        let window = self.idle_window();
+        self.last_hit_ms
+            .is_some_and(|last| u128::from(timestamp_ms.saturating_sub(last)) >= window.as_millis())
     }
 
     /// A boss entered or left combat. Entering opens its fight like a first hit; leaving
@@ -179,9 +300,7 @@ impl Encounter {
             return Observed::Held;
         }
         let window = self.idle_window();
-        let quiet = self.last_hit_ms.is_some_and(|last| {
-            u128::from(timestamp_ms.saturating_sub(last)) >= window.as_millis()
-        });
+        let quiet = self.quiet_at(timestamp_ms);
         self.last_hit_ms = Some(
             self.last_hit_ms
                 .map_or(timestamp_ms, |last| last.max(timestamp_ms)),
@@ -194,6 +313,20 @@ impl Encounter {
                 .is_none_or(|current| current.dummy && !incoming.dummy)
         });
         if !over && !opens_boss {
+            // Only the local player's hits name a dummy, so another one is where it went.
+            if let (Some(current), Some(incoming)) = (self.boss.as_mut(), boss)
+                && current.dummy
+                && incoming.dummy
+                && current.id != incoming.id
+            {
+                log::info!(
+                    "encounter: training dummy changed: {} actor={} after actor={}",
+                    incoming.name,
+                    incoming.id,
+                    current.id
+                );
+                *current = incoming.clone();
+            }
             return Observed::Running;
         }
         // Hits that arrive in a burst never meet the clock that closes a quiet fight.
@@ -289,6 +422,7 @@ impl Encounter {
         if left.is_none_or(|left| left == id) || self.ended {
             return false;
         }
+        self.runs.abandon();
         if self.boss_fight_running() {
             self.close_try("the map changed");
             return true;
@@ -450,6 +584,9 @@ impl Encounter {
     /// Closes the running encounter after a quiet spell. Returns false when nothing the
     /// windows show changed.
     pub fn end(&mut self) -> bool {
+        if self.expire_run() {
+            return true;
+        }
         if self.ended {
             return false;
         }
@@ -458,11 +595,13 @@ impl Encounter {
 
     pub fn reset(&mut self) {
         self.meter.reset();
+        self.runs.clear();
         self.ended = false;
         self.boss = None;
         self.pulled_at_ms = None;
         self.rage = None;
         self.cleared_at_ms = None;
+        self.run_ended_at_ms = None;
         self.heals_left_out = 0;
         self.deaths.clear();
         self.stagger.clear();
@@ -591,9 +730,9 @@ impl Encounter {
     }
 
     fn holds_result(&self, timestamp_ms: u64) -> bool {
-        self.cleared_at_ms.is_some_and(|cleared_at| {
-            u128::from(timestamp_ms.saturating_sub(cleared_at))
-                < self.timing.result_hold.as_millis()
+        let shown_since = self.cleared_at_ms.or(self.run_ended_at_ms);
+        shown_since.is_some_and(|since| {
+            u128::from(timestamp_ms.saturating_sub(since)) < self.timing.result_hold.as_millis()
         })
     }
 
