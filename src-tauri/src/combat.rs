@@ -18,6 +18,8 @@ use neha_protocol::{
 use crate::encounter::{Boss, Hit};
 
 const UNKNOWN_CLASS: &str = "Unknown";
+// The wire codes of some training dummies have no entry in the NPC table.
+const DUMMY_NAME: &str = "Training Scarecrow";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Actor {
@@ -223,30 +225,36 @@ impl CombatFeed {
     }
 
     fn spawn(&mut self, spawn: &SpawnRecord) {
-        let npc = match spawn.owner {
-            None => neha_catalog::npc(spawn.npc_code),
-            Some(_) => None,
-        };
-        let Some(npc) = npc.filter(|npc| npc.boss || spawn.boss) else {
-            // The id may have belonged to a boss of a zone left behind.
-            self.bosses.remove(&spawn.actor_id);
-            return;
+        let unowned = spawn.owner.is_none();
+        let npc = unowned.then(|| neha_catalog::npc(spawn.npc_code)).flatten();
+        let dummy = unowned && neha_catalog::training_dummy(spawn.npc_code);
+        let name = match npc {
+            Some(npc) if npc.boss || spawn.boss || dummy => npc.name,
+            None if dummy => DUMMY_NAME,
+            _ => {
+                // The id may have belonged to a boss of a zone left behind.
+                self.bosses.remove(&spawn.actor_id);
+                return;
+            }
         };
         log::info!(
-            "combat: boss spawn actor={} npc={} name={} hp={}/{} listed={} graded={}",
+            "combat: boss spawn actor={} npc={} name={} hp={}/{} listed={} graded={} dummy={}",
             spawn.actor_id,
             spawn.npc_code,
-            npc.name,
+            name,
             spawn.hp,
             spawn.max_hp,
-            npc.boss,
-            spawn.boss
+            npc.is_some_and(|npc| npc.boss),
+            spawn.boss,
+            dummy
         );
         let boss = Boss {
             id: u64::from(spawn.actor_id),
-            name: npc.name.to_owned(),
+            name: name.to_owned(),
             hp: u64::from(spawn.hp),
             max_hp: u64::from(spawn.max_hp),
+            npc_code: spawn.npc_code,
+            dummy,
         };
         self.bosses.insert(spawn.actor_id, boss);
     }
@@ -484,7 +492,9 @@ mod tests {
     const AULDOR_CODE: u32 = 2_320_218;
     const RAUR_CODE: u32 = 2_320_206;
     const SCARECROW_CODE: u32 = 2_500_075;
-    const UNNAMED_CODE: u32 = 2_400_035;
+    const WIRE_SCARECROW_CODE: u32 = 2_400_035;
+    const MINION_CODE: u32 = 2_400_034;
+    const UNNAMED_CODE: u32 = 2_400_036;
 
     fn spawn(actor_id: u32, npc_code: u32, boss: bool) -> (u64, CombatRecord) {
         (
@@ -534,6 +544,8 @@ mod tests {
             name: "Divine Auldor".to_owned(),
             hp,
             max_hp: 1_000,
+            npc_code: AULDOR_CODE,
+            dummy: false,
         }
     }
 
@@ -959,8 +971,8 @@ mod tests {
     fn boss_is_decided_by_the_table_or_by_the_grade_of_a_named_npc() {
         let expected = [
             (RAUR_CODE, false, true),
-            (SCARECROW_CODE, true, true),
-            (SCARECROW_CODE, false, false),
+            (MINION_CODE, true, true),
+            (MINION_CODE, false, false),
             (UNNAMED_CODE, true, false),
         ];
         for (npc_code, grade, boss) in expected {
@@ -971,6 +983,21 @@ mod tests {
                 boss,
                 "npc {npc_code} grade {grade}"
             );
+        }
+    }
+
+    #[test]
+    fn training_dummy_is_named_where_a_boss_would_be() {
+        for npc_code in [SCARECROW_CODE, WIRE_SCARECROW_CODE] {
+            let (mut feed, events) = feed();
+            feed.apply([spawn(500, npc_code, false), hit(10, 300, 500, 100)]);
+            let bosses = events.bosses();
+            let [(Some(dummy), true)] = bosses.as_slice() else {
+                panic!("npc {npc_code} is not a named target: {bosses:?}");
+            };
+            assert!(dummy.dummy, "npc {npc_code}");
+            assert_eq!(dummy.name, "Training Scarecrow");
+            assert_eq!(dummy.npc_code, npc_code);
         }
     }
 

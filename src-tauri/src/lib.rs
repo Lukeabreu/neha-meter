@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use encounter::{Boss, Encounter, Observed};
+use encounter::{Boss, Encounter, Enrage, Observed};
 use neha_core::{
     CombatEvent, EncounterOrigin, EncounterSnapshot, HitPosition, Player, Skill, TargetKind,
 };
@@ -62,8 +62,11 @@ impl AppState {
     }
 
     fn update(&self, encounter: &Encounter) -> MeterUpdate {
+        let now_ms = now_ms();
+        let snapshot = encounter.snapshot(now_ms);
+        let (time_to_kill_ms, enrage) = encounter.outlook(&snapshot, now_ms);
         MeterUpdate {
-            snapshot: encounter.snapshot(now_ms()),
+            snapshot,
             local_player: self
                 .local_player
                 .lock()
@@ -71,13 +74,16 @@ impl AppState {
             ended: encounter.ended(),
             boss: encounter.boss().cloned(),
             cleared: encounter.cleared(),
+            time_to_kill_ms,
+            enrage,
+            dummy: encounter.dummy(),
         }
     }
 }
 
 /// What the frontend receives: the encounter, the name its "you" row is matched by,
 /// whether the fight is over, which is what stops the windows' clocks, and the boss it
-/// is about, killed or not.
+/// is about, killed or not, or the training dummy in its place.
 #[derive(Debug, Clone, Serialize)]
 struct MeterUpdate {
     #[serde(flatten)]
@@ -86,6 +92,9 @@ struct MeterUpdate {
     ended: bool,
     boss: Option<Boss>,
     cleared: bool,
+    time_to_kill_ms: Option<u64>,
+    enrage: Option<Enrage>,
+    dummy: bool,
 }
 
 #[derive(Debug)]
@@ -800,6 +809,8 @@ mod tests {
             name: "Divine Auldor".to_owned(),
             hp: 1_000,
             max_hp: 1_000,
+            npc_code: 2_320_218,
+            dummy: false,
         }
     }
 
@@ -1022,6 +1033,77 @@ mod tests {
         let last = updates.last().unwrap();
         assert!(last.ended && last.cleared);
         assert_eq!(last.boss.as_ref().map(|boss| boss.hp), Some(0));
+    }
+
+    #[test]
+    fn update_carries_the_time_to_kill_and_the_enrage_countdown_until_the_fight_ends() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let boss_event = |timestamp_ms| CombatEvent {
+            target_kind: TargetKind::Boss,
+            ..event(timestamp_ms, 1_000)
+        };
+        let updates = burst(
+            &state,
+            vec![
+                combat::FeedMessage::Hits(vec![
+                    Hit {
+                        timestamp_ms: 1_000,
+                        boss: Some(boss(AULDOR)),
+                        event: Some(boss_event(1_000)),
+                    },
+                    Hit {
+                        timestamp_ms: 11_000,
+                        boss: Some(boss(AULDOR)),
+                        event: Some(boss_event(11_000)),
+                    },
+                ]),
+                boss_health(11_000, 500),
+            ],
+        );
+
+        let [fighting, over] = updates.as_slice() else {
+            panic!("unexpected updates: {updates:?}");
+        };
+        assert!(!fighting.dummy);
+        assert_eq!(fighting.time_to_kill_ms, Some(2_500));
+        assert_eq!(
+            fighting.enrage,
+            Some(encounter::Enrage {
+                total_ms: 240_000,
+                remaining_ms: 230_000,
+                kills_before_enrage: Some(true),
+                disputed: false,
+            })
+        );
+        assert!(fighting.snapshot.boss_pace.is_some());
+        assert!(over.ended);
+        assert_eq!((over.time_to_kill_ms, over.enrage), (None, None));
+    }
+
+    #[test]
+    fn training_dummy_sets_the_dummy_flag() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let scarecrow = Boss {
+            name: "Training Scarecrow".to_owned(),
+            npc_code: 2_500_075,
+            dummy: true,
+            ..boss(4_242)
+        };
+        let updates = burst(
+            &state,
+            vec![combat::FeedMessage::Hits(vec![Hit {
+                timestamp_ms: 1_000,
+                boss: Some(scarecrow),
+                event: Some(event(1_000, 100)),
+            }])],
+        );
+
+        assert!(updates[0].dummy);
+        assert_eq!(
+            updates[0].boss.as_ref().map(|boss| boss.name.as_str()),
+            Some("Training Scarecrow")
+        );
+        assert_eq!(updates[0].enrage, None);
     }
 
     #[test]

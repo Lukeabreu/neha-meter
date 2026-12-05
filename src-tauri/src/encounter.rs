@@ -1,10 +1,14 @@
 //! Splits the stream of hits into encounters. A boss fight opens with the first hit on
 //! the boss and closes when the boss dies or the fight goes quiet; anything else is over
-//! after a longer quiet spell, and the next hit starts a fresh encounter.
+//! after a longer quiet spell, and the next hit starts a fresh encounter. A training
+//! dummy opens an encounter like a boss but ends only like a common one.
 
 use std::time::Duration;
 
-use neha_core::{CombatEvent, EncounterOrigin, EncounterSnapshot, Meter};
+use neha_catalog::BossRage;
+use neha_core::{
+    CombatEvent, EncounterOrigin, EncounterSnapshot, Meter, enrage_countdown, time_to_kill_ms,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -13,6 +17,19 @@ pub struct Boss {
     pub name: String,
     pub hp: u64,
     pub max_hp: u64,
+    #[serde(skip)]
+    pub npc_code: u32,
+    #[serde(skip)]
+    pub dummy: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Enrage {
+    pub total_ms: u64,
+    pub remaining_ms: u64,
+    pub kills_before_enrage: Option<bool>,
+    /// The tables the rage time comes from disagree on it.
+    pub disputed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,10 +74,13 @@ pub enum Observed {
 
 pub struct Encounter {
     meter: Meter,
+    origin: EncounterOrigin,
     timing: Timing,
     last_hit_ms: Option<u64>,
     ended: bool,
     boss: Option<Boss>,
+    pulled_at_ms: Option<u64>,
+    rage: Option<BossRage>,
     cleared_at_ms: Option<u64>,
     heals_left_out: u64,
 }
@@ -73,10 +93,13 @@ impl Encounter {
     pub fn with_timing(origin: EncounterOrigin, timing: Timing) -> Self {
         Self {
             meter: Meter::new(origin),
+            origin,
             timing,
             last_hit_ms: None,
             ended: false,
             boss: None,
+            pulled_at_ms: None,
+            rage: None,
             cleared_at_ms: None,
             heals_left_out: 0,
         }
@@ -96,7 +119,12 @@ impl Encounter {
                 .map_or(timestamp_ms, |last| last.max(timestamp_ms)),
         );
         let over = self.ended || quiet;
-        let opens_boss = boss.is_some() && (over || self.boss.is_none());
+        let opens_boss = boss.is_some_and(|incoming| {
+            over || self
+                .boss
+                .as_ref()
+                .is_none_or(|current| current.dummy && !incoming.dummy)
+        });
         if !over && !opens_boss {
             return Observed::Running;
         }
@@ -107,19 +135,47 @@ impl Encounter {
         let shown = self.has_hits() || self.ended || self.boss.is_some();
         self.reset();
         if let Some(boss) = boss {
-            log::info!(
-                "encounter: boss fight started: {} actor={} hp={}/{}",
-                boss.name,
-                boss.id,
-                boss.hp,
-                boss.max_hp
-            );
-            self.boss = Some(boss.clone());
+            self.pull(boss, timestamp_ms);
         }
         if shown {
             Observed::Fresh
         } else {
             Observed::Running
+        }
+    }
+
+    fn pull(&mut self, boss: &Boss, timestamp_ms: u64) {
+        self.pulled_at_ms = Some(timestamp_ms);
+        self.boss = Some(boss.clone());
+        if boss.dummy {
+            log::info!(
+                "encounter: training dummy started: {} actor={} npc={}",
+                boss.name,
+                boss.id,
+                boss.npc_code
+            );
+            return;
+        }
+        self.rage = neha_catalog::boss_rage(boss.npc_code);
+        match self.rage {
+            Some(rage) => log::info!(
+                "encounter: boss fight started: {} actor={} npc={} hp={}/{} rage={}s disputed={}",
+                boss.name,
+                boss.id,
+                boss.npc_code,
+                boss.hp,
+                boss.max_hp,
+                rage.seconds,
+                rage.disputed
+            ),
+            None => log::info!(
+                "encounter: boss fight started: {} actor={} npc={} hp={}/{}, no rage time known",
+                boss.name,
+                boss.id,
+                boss.npc_code,
+                boss.hp,
+                boss.max_hp
+            ),
         }
     }
 
@@ -142,7 +198,7 @@ impl Encounter {
             return false;
         };
         boss.hp = hp;
-        if hp > 0 {
+        if hp > 0 || boss.dummy {
             return true;
         }
         let snapshot = self.meter.snapshot(0);
@@ -172,7 +228,11 @@ impl Encounter {
         if self.ended {
             return false;
         }
-        let Some(boss) = self.boss.as_ref().filter(|boss| boss.id == id) else {
+        let Some(boss) = self
+            .boss
+            .as_ref()
+            .filter(|boss| boss.id == id && !boss.dummy)
+        else {
             return false;
         };
         if died {
@@ -214,6 +274,8 @@ impl Encounter {
         self.meter.reset();
         self.ended = false;
         self.boss = None;
+        self.pulled_at_ms = None;
+        self.rage = None;
         self.cleared_at_ms = None;
         self.heals_left_out = 0;
     }
@@ -231,9 +293,57 @@ impl Encounter {
         self.boss.as_ref()
     }
 
+    /// The encounter is about a training dummy.
+    pub fn dummy(&self) -> bool {
+        self.boss.as_ref().is_some_and(|boss| boss.dummy)
+    }
+
+    /// Time to kill the boss at the pace of `snapshot`, and the countdown to its rage from
+    /// the pull. Both only while a boss fight is running.
+    pub fn outlook(
+        &self,
+        snapshot: &EncounterSnapshot,
+        now_ms: u64,
+    ) -> (Option<u64>, Option<Enrage>) {
+        let Some(boss) = self.boss.as_ref().filter(|boss| !boss.dummy) else {
+            return (None, None);
+        };
+        let in_combat = !self.ended;
+        let time_to_kill = snapshot
+            .boss_pace
+            .as_ref()
+            .filter(|_| in_combat)
+            .and_then(|pace| time_to_kill_ms(boss.hp, pace));
+        let since_pull_ms = self
+            .pulled_at_ms
+            .map_or(0, |pulled| self.clock_ms(now_ms).saturating_sub(pulled));
+        let enrage = enrage_countdown(
+            self.rage.map(|rage| rage.seconds),
+            since_pull_ms,
+            in_combat,
+            time_to_kill,
+        )
+        .map(|countdown| Enrage {
+            total_ms: countdown.total_ms,
+            remaining_ms: countdown.remaining_ms,
+            kills_before_enrage: countdown.kills_before_enrage,
+            disputed: self.rage.is_some_and(|rage| rage.disputed),
+        });
+        (time_to_kill, enrage)
+    }
+
+    // A replay has no clock of its own beyond its hits.
+    fn clock_ms(&self, now_ms: u64) -> u64 {
+        let last = self.last_hit_ms.unwrap_or(now_ms);
+        match self.origin {
+            EncounterOrigin::Replay => last,
+            EncounterOrigin::Live | EncounterOrigin::Demo => last.max(now_ms),
+        }
+    }
+
     /// How long the running encounter may go without a hit.
     pub fn idle_window(&self) -> Duration {
-        if self.boss.is_some() && !self.ended {
+        if self.boss.as_ref().is_some_and(|boss| !boss.dummy) && !self.ended {
             self.timing.wipe
         } else {
             self.timing.quiet
@@ -249,6 +359,12 @@ impl Encounter {
     fn give_up(&mut self, window: Duration) -> bool {
         let counted = self.has_hits();
         match &self.boss {
+            Some(boss) if boss.dummy && counted => log::info!(
+                "encounter: training dummy ended after {window:?} without a hit: {} actor={} heals_left_out={}",
+                boss.name,
+                boss.id,
+                self.heals_left_out
+            ),
             Some(boss) if counted => log::info!(
                 "encounter: boss try: {} actor={} hp={}/{} after {window:?} without a hit, heals_left_out={}",
                 boss.name,
@@ -300,7 +416,10 @@ mod tests {
     const WIPE_MS: u64 = 30_000;
     const HOLD_MS: u64 = 60_000;
     const AULDOR: u64 = 17_953;
+    const AULDOR_CODE: u32 = 2_320_218;
     const RAUR: u64 = 18_200;
+    const RAUR_CODE: u32 = 2_320_206;
+    const SCARECROW: u64 = 4_242;
 
     fn hit(timestamp_ms: u64, damage: u64) -> CombatEvent {
         CombatEvent {
@@ -332,7 +451,28 @@ mod tests {
             name: name.to_owned(),
             hp: 1_000,
             max_hp: 1_000,
+            npc_code: AULDOR_CODE,
+            dummy: false,
         }
+    }
+
+    fn scarecrow() -> Boss {
+        Boss {
+            npc_code: 2_500_075,
+            dummy: true,
+            ..boss(SCARECROW, "Training Scarecrow")
+        }
+    }
+
+    fn boss_hit(timestamp_ms: u64, damage: u64) -> CombatEvent {
+        CombatEvent {
+            target_kind: TargetKind::Boss,
+            ..hit(timestamp_ms, damage)
+        }
+    }
+
+    fn outlook(encounter: &Encounter) -> (Option<u64>, Option<Enrage>) {
+        encounter.outlook(&encounter.snapshot(NOW_MS), NOW_MS)
     }
 
     fn feed(encounter: &mut Encounter, timestamp_ms: u64, damage: u64) -> Observed {
@@ -345,7 +485,7 @@ mod tests {
 
     fn feed_boss(encounter: &mut Encounter, timestamp_ms: u64, damage: u64, id: u64) -> Observed {
         let observed = encounter.observe(timestamp_ms, Some(&boss(id, "Divine Auldor")));
-        encounter.apply(hit(timestamp_ms, damage));
+        encounter.apply(boss_hit(timestamp_ms, damage));
         observed
     }
 
@@ -652,6 +792,112 @@ mod tests {
         assert_eq!(encounter.boss(), None);
         assert!(!encounter.ended());
         assert!(!encounter.end());
+    }
+
+    #[test]
+    fn enrage_counts_from_the_first_hit_and_time_to_kill_follows_the_pace() {
+        let mut encounter = Encounter::new(EncounterOrigin::Replay);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        feed_boss(&mut encounter, 11_000, 900, AULDOR);
+        encounter.health(AULDOR, 500, 11_000);
+
+        assert_eq!(
+            outlook(&encounter),
+            (
+                Some(5_000),
+                Some(Enrage {
+                    total_ms: 240_000,
+                    remaining_ms: 230_000,
+                    kills_before_enrage: Some(true),
+                    disputed: false,
+                })
+            )
+        );
+    }
+
+    #[test]
+    fn live_enrage_keeps_counting_between_hits() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+
+        let (_, enrage) = encounter.outlook(&encounter.snapshot(31_000), 31_000);
+        assert_eq!(enrage.map(|enrage| enrage.remaining_ms), Some(210_000));
+    }
+
+    #[test]
+    fn boss_without_a_rage_time_has_a_time_to_kill_and_no_countdown() {
+        let mut encounter = Encounter::new(EncounterOrigin::Replay);
+        let raur = Boss {
+            npc_code: RAUR_CODE,
+            ..boss(RAUR, "Guardian Captain Raur")
+        };
+        encounter.observe(1_000, Some(&raur));
+        encounter.apply(boss_hit(1_000, 1_000));
+        encounter.observe(11_000, Some(&raur));
+        encounter.apply(boss_hit(11_000, 1_000));
+
+        assert_eq!(outlook(&encounter), (Some(5_000), None));
+    }
+
+    #[test]
+    fn no_countdown_once_the_fight_is_over() {
+        let mut encounter = killed(5_000);
+        assert_eq!(outlook(&encounter), (None, None));
+
+        encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        encounter.end();
+        assert_eq!(outlook(&encounter), (None, None));
+    }
+
+    #[test]
+    fn training_dummy_is_shown_like_a_boss_but_never_fought_like_one() {
+        let mut encounter = Encounter::new(EncounterOrigin::Replay);
+        feed(&mut encounter, 1_000, 100);
+
+        assert_eq!(
+            encounter.observe(2_000, Some(&scarecrow())),
+            Observed::Fresh
+        );
+        encounter.apply(boss_hit(2_000, 500));
+        encounter.apply(boss_hit(9_000, 500));
+        assert!(encounter.dummy());
+        assert_eq!(
+            encounter.boss().map(|boss| boss.name.as_str()),
+            Some("Training Scarecrow")
+        );
+        assert_eq!(encounter.idle_window(), Duration::from_millis(IDLE_MS));
+        assert_eq!(outlook(&encounter), (None, None));
+
+        assert!(encounter.health(SCARECROW, 0, 9_500));
+        assert!(!encounter.despawn(SCARECROW, true, 9_600));
+        assert!(!encounter.ended() && !encounter.cleared());
+        assert_eq!(
+            encounter.observe(9_000 + WIPE_MS, Some(&scarecrow())),
+            Observed::Running,
+            "a dummy has no wipe window"
+        );
+        assert_eq!(
+            feed(&mut encounter, 9_000 + WIPE_MS + 1, 7),
+            Observed::Running
+        );
+    }
+
+    #[test]
+    fn boss_hit_takes_over_from_a_training_dummy() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.observe(1_000, Some(&scarecrow()));
+        encounter.apply(boss_hit(1_000, 500));
+
+        assert_eq!(feed_boss(&mut encounter, 2_000, 7, AULDOR), Observed::Fresh);
+        assert!(!encounter.dummy());
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
+        assert_eq!(
+            encounter.observe(3_000, Some(&scarecrow())),
+            Observed::Running,
+            "the boss fight stays"
+        );
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
     }
 
     #[test]
