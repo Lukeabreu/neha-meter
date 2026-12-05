@@ -95,6 +95,12 @@ class Settings {
         this.app.meter.stagger = true;
         localStorage.setItem("deathsStaggerOffered", "1");
       }
+      // The DETAILS tab showed only the local player before, so a stored "off" is the old
+      // default and not a choice. Turned on once; turning it off later sticks.
+      if (!localStorage.getItem("showDetailsOffered")) {
+        this.app.general.showDetails = true;
+        localStorage.setItem("showDetailsOffered", "1");
+      }
       // "buff" was the support buff summary of the mini meter, which is gone.
       if (this.app.mini.info === "buff") {
         this.app.mini.info = "damage";

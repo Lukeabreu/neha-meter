@@ -195,7 +195,7 @@ export const defaultSettings: AppSettings = {
     showDate: true,
     showDifficulty: true,
     showGate: false,
-    showDetails: false,
+    showDetails: true,
     showShields: true,
     showTanked: false,
     showBosses: false,

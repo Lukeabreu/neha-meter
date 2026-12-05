@@ -9,9 +9,12 @@
 
 #### NEW
 
+- meter tabs: PARTY, SELF, TANK, BOSS and DETAILS now show the fight: effects with uptime and caster, healing by skill and healing received, damage taken by enemy skill with barriers, what the enemies did and the effects on the boss, and each death with the hits before it; Ctrl+Shift+1 to 6 switch the meter's tabs from anywhere (change or clear them in Settings, Shortcuts)
+- settings, General: Show Details is now on, also for installs that had it off, since the DETAILS tab shows every player's deaths and not only your own character; turning it off later sticks
+- updates: the meter now finds new versions by itself, at startup and every 15 minutes, and installs them from inside the app through a signed installer; a check that fails now says so instead of "no update available"
 - settings, Meter: Pin Me to Top lists your own row first, Dim Dead Players fades the row of a player who is dead, Full Numbers shows damage and DPS as 141,645 instead of 141.6k, Max Rows limits how many players the meter lists (your own row always stays), and Meter Opacity sets how see-through the meter is; each applies to the live and the mini meter as soon as you change it
 - settings, Meter: Show Rank Numbers, Show Only My Damage, First Place at the Bottom, Focus Mode (hides the header, boss bar and tabs during a fight), Minimal Meter (only the rows), Background (how dark the background is, text and bars stay solid), Locked Opacity (how see-through the meter is while clicks pass through it), Meter Font and Row Height
-- live meter: a Copy button in the header copies the list on screen as text, ready to paste in a chat: the DPS list, a player's skills, the damage taken or the bosses, every row with its value and share (Settings, Meter: Copy Button)
+- live meter: a Copy button in the header copies the list on screen as text, ready to paste in a chat: the DPS list, a player's skills, the healing on PARTY, the damage taken on TANK or the enemy skills on BOSS, every row with its value and share (Settings, Meter: Copy Button)
 - settings, Meter: Only Show During Combat shows the live and the mini meter only during a fight and hides them 10 s after it ends; off unless you turn it on
 - the meter, the logs and the window icon now show the Neha Meter icon
 - skill breakdown: an Evaded % column shows how many of a skill's hits the target evaded
@@ -23,6 +26,7 @@
 - Auto Show/Hide waited the Hide Delay in milliseconds instead of seconds in the live meter, so it hid the meter at once
 - Auto Show/Hide never hid the live meter after a fight: it waited for the meter to hold no fight at all, which never happens. It now hides it the Hide Delay after the fight ends, as the mini meter does
 - Locked Opacity did not apply when Clickthrough was turned on from the meter's menu
+- restoring the meter from the tray now tells the meter that Clickthrough is off, so Locked Opacity stops applying at once
 - turning Always on Top off now lasts after a restart
 - the mini meter's Boss HP option is named for what it does: show the boss's name and health
 

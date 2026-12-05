@@ -351,7 +351,7 @@
           "general",
           "showDetails",
           "Show Details",
-          "Enables live details tab in live meter for your character."
+          "Shows the DETAILS tab in the live meter: each player's deaths with the hits before them, and your skill table."
         )}
         {@render settingOption(
           "general",
