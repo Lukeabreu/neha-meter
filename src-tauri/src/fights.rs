@@ -462,9 +462,9 @@ impl Store {
                         boss_hp_pct: row.get(5)?,
                         dummy: row.get(6)?,
                         boss_only_damage: row.get(7)?,
-                        snapshot: RawValue::from_string(snapshot).map_err(|error| {
-                            rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-                        })?,
+                        snapshot: RawValue::from_string(with_ledger(snapshot)).map_err(
+                            |error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)),
+                        )?,
                     })
                 },
             )
@@ -688,6 +688,56 @@ fn keep(
     }
 }
 
+// What a fight did to the players besides damage, empty as the meter sends it when there
+// was none: fights saved before the meter kept it have to read the same way.
+const LEDGER_FIGHT_KEYS: [&str; 3] = ["enemy_skills", "boss_effects", "deaths"];
+const LEDGER_PLAYER_COUNTS: [&str; 6] = [
+    "damage_taken",
+    "hits_taken",
+    "evaded_hits_taken",
+    "parried_hits_taken",
+    "absorbed_damage",
+    "healing_received",
+];
+const LEDGER_PLAYER_LISTS: [&str; 4] = ["taken_skills", "shields", "heal_skills", "effects"];
+
+/// A stored snapshot with the ledger's fields it lacks put in, empty. A snapshot that is
+/// no JSON object is returned as it is.
+fn with_ledger(snapshot: String) -> String {
+    let Ok(serde_json::Value::Object(mut fight)) = serde_json::from_str(&snapshot) else {
+        return snapshot;
+    };
+    let mut filled = false;
+    let mut fill = |object: &mut serde_json::Map<String, serde_json::Value>,
+                    key: &str,
+                    empty: serde_json::Value| {
+        if !object.contains_key(key) {
+            object.insert(key.to_owned(), empty);
+            filled = true;
+        }
+    };
+    for key in LEDGER_FIGHT_KEYS {
+        fill(&mut fight, key, serde_json::json!([]));
+    }
+    if let Some(serde_json::Value::Array(players)) = fight.get_mut("players") {
+        for player in players
+            .iter_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+        {
+            for key in LEDGER_PLAYER_COUNTS {
+                fill(player, key, serde_json::json!(0));
+            }
+            for key in LEDGER_PLAYER_LISTS {
+                fill(player, key, serde_json::json!([]));
+            }
+        }
+    }
+    if !filled {
+        return snapshot;
+    }
+    serde_json::to_string(&fight).unwrap_or(snapshot)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -732,10 +782,50 @@ pub(crate) mod tests {
             my_dps: duration_s as f64 * 10.0,
             players: vec![("Kael".to_owned(), 11), ("Neha".to_owned(), 15)],
             snapshot: format!(
-                r#"{{"duration_ms":{},"total_dps":1234.5}}"#,
+                r#"{{"duration_ms":{},"total_dps":1234.5,"enemy_skills":[],"boss_effects":[],"deaths":[]}}"#,
                 duration_s * 1_000
             ),
         }
+    }
+
+    #[test]
+    fn a_fight_saved_before_the_ledger_loads_with_it_empty() {
+        let scratch = Scratch::new("ledger");
+        let store = scratch.store();
+        let old = Fight {
+            snapshot: r#"{"duration_ms":1000,"players":[{"damage":5,"deaths":1}]}"#.to_owned(),
+            ..kill(10, "Divine Auldor", 1)
+        };
+        let id = store.save(&old, 20_000).unwrap().unwrap().id;
+        let loaded: serde_json::Value =
+            serde_json::from_str(store.load(id).unwrap().snapshot.get()).unwrap();
+        assert_eq!(
+            loaded,
+            serde_json::json!({
+                "duration_ms": 1000,
+                "enemy_skills": [],
+                "boss_effects": [],
+                "deaths": [],
+                "players": [{
+                    "damage": 5,
+                    "deaths": 1,
+                    "damage_taken": 0,
+                    "hits_taken": 0,
+                    "evaded_hits_taken": 0,
+                    "parried_hits_taken": 0,
+                    "absorbed_damage": 0,
+                    "healing_received": 0,
+                    "taken_skills": [],
+                    "shields": [],
+                    "heal_skills": [],
+                    "effects": [],
+                }],
+            })
+        );
+        // A snapshot that has them all is returned as it was stored.
+        let full = loaded.to_string();
+        assert_eq!(with_ledger(full.clone()), full);
+        assert_eq!(with_ledger("not json".to_owned()), "not json");
     }
 
     fn attempt(start_s: u64, boss: &str, duration_s: u64, hp: u64) -> Fight {

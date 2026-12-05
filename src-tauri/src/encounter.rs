@@ -16,6 +16,7 @@ use neha_core::{
 use serde::Serialize;
 
 use crate::dummy::{self, Blow, CancelReason, Routed, Runs};
+use crate::ledger::{Absorbed, EffectChange, Ledger, LedgerView, Mend, Taken};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(into = "BossView")]
@@ -167,6 +168,7 @@ pub struct Encounter {
     deaths: HashMap<u64, u32>,
     stagger: HashMap<u64, u64>,
     stagger_unattributed: u64,
+    ledger: Ledger,
     // These outlive an encounter.
     dead: HashMap<u64, u64>,
     combat_power: HashMap<u64, u64>,
@@ -196,6 +198,7 @@ impl Encounter {
             deaths: HashMap::new(),
             stagger: HashMap::new(),
             stagger_unattributed: 0,
+            ledger: Ledger::default(),
             dead: HashMap::new(),
             combat_power: HashMap::new(),
             map: None,
@@ -491,7 +494,13 @@ impl Encounter {
     /// The local player was placed in another map, which ends what was running there.
     pub fn change_map(&mut self, id: u32, name: Option<String>) -> bool {
         let left = self.map.as_ref().map(|map| map.id);
-        let ended = left.is_some_and(|left| left != id) && !self.ended && self.leave_map();
+        let changed = left.is_some_and(|left| left != id);
+        let ended = changed && !self.ended && self.leave_map();
+        if changed {
+            let keep = self.keeps_effects_from();
+            let at = self.last_hit_ms.unwrap_or_default();
+            self.ledger.end_effects(at, |from| from <= keep);
+        }
         self.map = Some(MapView { id, name });
         ended
     }
@@ -524,8 +533,59 @@ impl Encounter {
         self.dead.insert(id, timestamp_ms);
         if !self.ended {
             *self.deaths.entry(id).or_default() += 1;
+            self.ledger.death(id, timestamp_ms);
         }
         true
+    }
+
+    // Hits and heals on players count like heals: in the encounter under way only, and
+    // not while a dummy run is on.
+    fn counts_on_players(&self, timestamp_ms: u64) -> bool {
+        self.under_way(timestamp_ms) && !self.runs.running()
+    }
+
+    /// Notes a hit an enemy dealt to a player. Returns whether the fight counted it.
+    pub fn taken(&mut self, taken: &Taken) -> bool {
+        let counted = self.counts_on_players(taken.timestamp_ms);
+        self.ledger.taken(taken, counted);
+        counted
+    }
+
+    /// Notes the share of a hit a barrier took. Returns whether the fight counted it.
+    pub fn absorbed(&mut self, absorbed: &Absorbed) -> bool {
+        let counted = self.counts_on_players(absorbed.timestamp_ms);
+        self.ledger.absorbed(absorbed, counted);
+        counted
+    }
+
+    // An effect that starts after the last hit of a fight that ended can count in none.
+    fn keeps_effects_from(&self) -> u64 {
+        match self.last_hit_ms {
+            Some(last) if self.ended => last,
+            Some(_) => u64::MAX,
+            None => 0,
+        }
+    }
+
+    /// Returns whether the windows show what changed.
+    pub fn effect(&mut self, change: &EffectChange) -> bool {
+        let keep = self.keeps_effects_from();
+        self.ledger.effect(change, |from| from <= keep);
+        self.under_way(change.timestamp_ms)
+    }
+
+    pub fn effect_end(&mut self, target: u64, slot: u32, timestamp_ms: u64) -> bool {
+        let keep = self.keeps_effects_from();
+        self.ledger
+            .effect_end(target, slot, timestamp_ms, |from| from <= keep);
+        self.under_way(timestamp_ms)
+    }
+
+    /// What the fight did to the players besides damage, for the snapshot it goes with.
+    pub fn ledger(&self, snapshot: &EncounterSnapshot) -> LedgerView {
+        let boss = self.boss.as_ref().map(|boss| boss.id);
+        self.ledger
+            .view(snapshot.started_at_ms, snapshot.duration_ms, boss)
     }
 
     pub fn revive(&mut self, id: u64) -> bool {
@@ -592,10 +652,12 @@ impl Encounter {
     /// Counts what a player healed, `own` when it is the local player. A heal opens no
     /// encounter and keeps none open: one that comes with none under way is nobody's, and
     /// a dummy run takes the local player's only. Returns whether it was counted.
-    pub fn heal(&mut self, player: &Player, amount: u64, own: bool, timestamp_ms: u64) -> bool {
+    pub fn heal(&mut self, player: &Player, mend: &Mend, own: bool, timestamp_ms: u64) -> bool {
         if !self.under_way(timestamp_ms) || (self.runs.running() && !own) {
             return false;
         }
+        let amount = mend.amount;
+        self.ledger.heal(mend);
         self.meter.apply_heal(player, amount, timestamp_ms);
         self.healing = self.healing.saturating_add(amount);
         true
@@ -689,6 +751,7 @@ impl Encounter {
         self.deaths.clear();
         self.stagger.clear();
         self.stagger_unattributed = 0;
+        self.ledger.clear();
     }
 
     pub fn ended(&self) -> bool {
@@ -1587,6 +1650,20 @@ mod tests {
         observed
     }
 
+    fn mend(amount: u64) -> crate::ledger::Mend {
+        crate::ledger::Mend {
+            healer: 4,
+            target: 1,
+            skill: Skill {
+                id: 17_090_230,
+                name: "Healing Light".to_owned(),
+            },
+            amount,
+            critical: false,
+            over_time: false,
+        }
+    }
+
     fn healer() -> Player {
         Player {
             id: 4,
@@ -1719,12 +1796,12 @@ mod tests {
     fn heal_counts_in_the_encounter_under_way_and_lists_a_healer_without_damage() {
         let mut encounter = Encounter::new(EncounterOrigin::Live);
         assert!(
-            !encounter.heal(&healer(), 500, false, 900),
+            !encounter.heal(&healer(), &mend(500), false, 900),
             "no encounter to count it in"
         );
         feed(&mut encounter, 1_000, 100);
-        assert!(encounter.heal(&healer(), 400, false, 2_000));
-        assert!(encounter.heal(&healer(), 200, false, 3_000));
+        assert!(encounter.heal(&healer(), &mend(400), false, 2_000));
+        assert!(encounter.heal(&healer(), &mend(200), false, 3_000));
 
         let snapshot = encounter.snapshot(0);
         assert_eq!(snapshot.duration_ms, 0, "a heal is no hit of the fight");
@@ -1740,8 +1817,8 @@ mod tests {
     fn heal_neither_keeps_an_encounter_open_nor_changes_one_that_ended() {
         let mut encounter = Encounter::new(EncounterOrigin::Live);
         feed(&mut encounter, 1_000, 100);
-        assert!(encounter.heal(&healer(), 600, false, 50_000));
-        assert!(!encounter.heal(&healer(), 600, false, 1_000 + IDLE_MS));
+        assert!(encounter.heal(&healer(), &mend(600), false, 50_000));
+        assert!(!encounter.heal(&healer(), &mend(600), false, 1_000 + IDLE_MS));
         assert_eq!(feed(&mut encounter, 1_000 + IDLE_MS, 7), Observed::Fresh);
         assert_eq!(
             encounter.snapshot(0).players.len(),
@@ -1750,7 +1827,7 @@ mod tests {
         );
 
         assert!(encounter.end());
-        assert!(!encounter.heal(&healer(), 600, false, 1_500 + IDLE_MS));
+        assert!(!encounter.heal(&healer(), &mend(600), false, 1_500 + IDLE_MS));
         assert_eq!(encounter.snapshot(0).players.len(), 1);
     }
 
@@ -1760,8 +1837,8 @@ mod tests {
         feed_hit(&mut encounter, on_scarecrow(2_000, 150));
         let local = hit(0, 0).source;
 
-        assert!(!encounter.heal(&healer(), 600, false, 3_000));
-        assert!(encounter.heal(&local, 250, true, 3_000));
+        assert!(!encounter.heal(&healer(), &mend(600), false, 3_000));
+        assert!(encounter.heal(&local, &mend(250), true, 3_000));
         assert_eq!(
             encounter.runs().deadline_ms(),
             Some(12_000),
