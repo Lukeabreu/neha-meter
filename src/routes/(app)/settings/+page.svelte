@@ -10,6 +10,7 @@
     stopNineveh
   } from "#lib/api.ts";
   import { addToast } from "#lib/components/Toaster.svelte";
+  import { nehaFeatures } from "#lib/neha/features.ts";
   import { settings } from "#lib/stores.svelte.ts";
   import { networkSettingsChanged } from "#lib/utils/toasts.ts";
   import { createDialog, createRadioGroup, createSlider, melt } from "@melt-ui/svelte";
@@ -392,7 +393,7 @@
           "Enable Experimental Features",
           "Enables experimental features that may not be fully complete or stable."
         )}
-        <div class="w-fit">
+        <div class="w-fit" class:hidden={!nehaFeatures.captureDriver}>
           <label class="flex items-center gap-2">
             <input
               type="checkbox"

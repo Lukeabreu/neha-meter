@@ -130,7 +130,7 @@
             </QuickTooltip>
           </button>
         {/if}
-        {#if showTwo.current}
+        {#if showTwo.current && nehaFeatures.screenshot}
           <button class="group" onclick={() => takeScreenshot(screenshotDiv)}>
             <QuickTooltip tooltip="Take Screenshot">
               <IconCamera class="size-5 group-hover:text-accent-500/80" />
@@ -198,7 +198,7 @@
         <IconUndo class="size-5 group-hover:text-accent-500/80" />
       </button>
     {/if}
-    {#if !showTwo.current}
+    {#if !showTwo.current && nehaFeatures.screenshot}
       <button
         use:melt={$item}
         class="group flex items-center justify-between gap-2"

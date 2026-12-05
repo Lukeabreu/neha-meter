@@ -78,7 +78,8 @@
       }
     })();
 
-    // check for app updates
+    if (!nehaFeatures.appUpdate) return;
+
     const interval = setInterval(() => checkForUpdate(settings.app.general.betaChannel), 60 * 15 * 1000);
     return () => {
       clearInterval(interval);
@@ -96,7 +97,9 @@
   }
 </script>
 
-<UpdateAvailable />
+{#if nehaFeatures.appUpdate}
+  <UpdateAvailable />
+{/if}
 <!--{#if settings.app.general.betaChannel}-->
 <!--  <BetaWelcome />-->
 <!--{/if}-->

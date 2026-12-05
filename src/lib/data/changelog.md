@@ -25,6 +25,8 @@
 
 - the settings for the support buff columns, which had nothing to show, are replaced by the new ones
 - the meter no longer writes "Command not found" errors to the log for personal best, window blur and start with Windows, which are not available yet
+- with other players shown, the boss, monsters and summons no longer get a row of their own in the player list
+- the Stats page, the update check, the screenshot button and the ping booster compatibility setting are hidden for now: none of them had anything behind it yet, and each one only led to an error or an empty page
 
 ---
 

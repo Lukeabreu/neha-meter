@@ -43,62 +43,66 @@
   }
 </script>
 
-<div class="flex border-l border-neutral-900/80 pl-1">
-  <button
-    class="rounded-lg px-2 py-1 text-sm text-nowrap transition hover:bg-neutral-800/40 focus:outline-hidden active:bg-accent-500/80"
-    onclick={() => takeScreenshot(screenshotDiv)}
-  >
-    <QuickTooltip tooltip="Take screenshot and copy to clipboard" placement="top" class="flex items-center gap-1">
-      <IconCamera class="size-5" />
-      Screenshot
-    </QuickTooltip>
-  </button>
-  {#if nehaFeatures.logUpload && encounter && encounter.cleared && encounter.difficulty}
-    {#if sync}
-      {#if showReupload}
-        <button
-          class="rounded-lg px-2 py-0.5 text-sm text-nowrap transition hover:bg-neutral-800/40 focus:outline-hidden active:bg-accent-500/80"
-          onclick={() => forceReupload()}
-          onmouseleave={() => (showReupload = false)}
-        >
-          <QuickTooltip tooltip="Re-upload log" placement="top" class="flex items-center gap-1">
-            <IconCloudUpload class="size-5" />
-            Reupload
-          </QuickTooltip>
-        </button>
-      {:else}
-        <a
-          href={LOA_BIBLE_URL + "/logs/" + sync}
-          target="_blank"
-          class="rounded-lg px-2 py-0.5 text-sm text-nowrap transition hover:bg-neutral-800/40 focus:outline-hidden active:bg-accent-500/80"
-          onpointermove={(e) => {
-            if (e.ctrlKey) showReupload = true;
-          }}
-        >
-          <QuickTooltip tooltip="Open log in browser" placement="top" class="flex items-center gap-1">
-            <IconCloudYes class="size-5.5" />
-            Share
-          </QuickTooltip>
-        </a>
-      {/if}
-    {:else if uploading}
+{#if nehaFeatures.screenshot || nehaFeatures.logUpload}
+  <div class="flex border-l border-neutral-900/80 pl-1">
+    {#if nehaFeatures.screenshot}
       <button
-        class="flex items-center gap-1 rounded-lg px-2 py-0.5 text-sm text-nowrap transition focus:outline-hidden"
-        disabled
+        class="rounded-lg px-2 py-1 text-sm text-nowrap transition hover:bg-neutral-800/40 focus:outline-hidden active:bg-accent-500/80"
+        onclick={() => takeScreenshot(screenshotDiv)}
       >
-        <IconRefresh class="animate-[spin_1s_linear_infinite_reverse]" />
-        Uploading
-      </button>
-    {:else}
-      <button
-        class="rounded-lg px-2 py-0.5 text-sm text-nowrap transition hover:bg-neutral-800/40 focus:outline-hidden active:bg-accent-500/80"
-        onclick={() => upload()}
-      >
-        <QuickTooltip tooltip="Upload log" placement="top" class="flex items-center gap-1">
-          <IconCloudUpload class="size-5" />
-          Upload
+        <QuickTooltip tooltip="Take screenshot and copy to clipboard" placement="top" class="flex items-center gap-1">
+          <IconCamera class="size-5" />
+          Screenshot
         </QuickTooltip>
       </button>
     {/if}
-  {/if}
-</div>
+    {#if nehaFeatures.logUpload && encounter && encounter.cleared && encounter.difficulty}
+      {#if sync}
+        {#if showReupload}
+          <button
+            class="rounded-lg px-2 py-0.5 text-sm text-nowrap transition hover:bg-neutral-800/40 focus:outline-hidden active:bg-accent-500/80"
+            onclick={() => forceReupload()}
+            onmouseleave={() => (showReupload = false)}
+          >
+            <QuickTooltip tooltip="Re-upload log" placement="top" class="flex items-center gap-1">
+              <IconCloudUpload class="size-5" />
+              Reupload
+            </QuickTooltip>
+          </button>
+        {:else}
+          <a
+            href={LOA_BIBLE_URL + "/logs/" + sync}
+            target="_blank"
+            class="rounded-lg px-2 py-0.5 text-sm text-nowrap transition hover:bg-neutral-800/40 focus:outline-hidden active:bg-accent-500/80"
+            onpointermove={(e) => {
+              if (e.ctrlKey) showReupload = true;
+            }}
+          >
+            <QuickTooltip tooltip="Open log in browser" placement="top" class="flex items-center gap-1">
+              <IconCloudYes class="size-5.5" />
+              Share
+            </QuickTooltip>
+          </a>
+        {/if}
+      {:else if uploading}
+        <button
+          class="flex items-center gap-1 rounded-lg px-2 py-0.5 text-sm text-nowrap transition focus:outline-hidden"
+          disabled
+        >
+          <IconRefresh class="animate-[spin_1s_linear_infinite_reverse]" />
+          Uploading
+        </button>
+      {:else}
+        <button
+          class="rounded-lg px-2 py-0.5 text-sm text-nowrap transition hover:bg-neutral-800/40 focus:outline-hidden active:bg-accent-500/80"
+          onclick={() => upload()}
+        >
+          <QuickTooltip tooltip="Upload log" placement="top" class="flex items-center gap-1">
+            <IconCloudUpload class="size-5" />
+            Upload
+          </QuickTooltip>
+        </button>
+      {/if}
+    {/if}
+  </div>
+{/if}

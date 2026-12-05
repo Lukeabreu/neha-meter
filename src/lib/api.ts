@@ -63,7 +63,8 @@ export const openMostRecentEncounter = async (): Promise<void> => {
 export const checkStartOnBoot = (): Promise<boolean> =>
   nehaFeatures.startOnBoot ? invoke("check_start_on_boot") : Promise.resolve(false);
 
-export const checkLoaRunning = (): Promise<boolean> => invoke("check_loa_running");
+export const checkLoaRunning = (): Promise<boolean> =>
+  nehaFeatures.appUpdate ? invoke("check_loa_running") : Promise.resolve(false);
 
 // Resolves to the new state of the favorite.
 export const toggleEncounterFavorite = (id: number): Promise<boolean> =>
@@ -98,18 +99,20 @@ export const setAlwaysOnTop = (enabled: boolean): Promise<void> => {
 
 export const writeLog = (_message: string): Promise<void> => Promise.resolve();
 
-export const checkBetaUpdate = (): Promise<{ version: string; body?: string } | null> => invoke("check_beta_update");
+export const checkBetaUpdate = (): Promise<{ version: string; body?: string } | null> =>
+  nehaFeatures.appUpdate ? invoke("check_beta_update") : Promise.resolve(null);
 
-export const installBetaUpdate = (): Promise<void> => invoke("install_beta_update");
+export const installBetaUpdate = (): Promise<void> =>
+  nehaFeatures.appUpdate ? invoke("install_beta_update") : Promise.resolve();
 
-export const installStableUpdate = (): Promise<void> => invoke("install_stable_update");
+export const installStableUpdate = (): Promise<void> =>
+  nehaFeatures.appUpdate ? invoke("install_stable_update") : Promise.resolve();
 
 export const optimizeDatabase = (): Promise<void> =>
   nehaFeatures.savedFights ? invoke("optimize_database") : Promise.resolve();
 
-export const startLoaProcess = (): Promise<void> => invoke("start_loa_process");
-
-export const checkNinevehRunning = (): Promise<boolean> => invoke("check_nineveh_running");
+export const checkNinevehRunning = (): Promise<boolean> =>
+  nehaFeatures.appUpdate ? invoke("check_nineveh_running") : Promise.resolve(false);
 
 export const stopNineveh = (): Promise<void> =>
   nehaFeatures.captureDriver ? invoke("stop_nineveh") : Promise.resolve();
@@ -126,7 +129,10 @@ export interface CharacterInfo {
   spec?: string;
 }
 
-export const getLocalCharacters = (): Promise<CharacterInfo[]> => invoke("get_local_characters");
+const noStatistics = (): Promise<never> => Promise.reject(new Error("Statistics are not available in this build."));
+
+export const getLocalCharacters = (): Promise<CharacterInfo[]> =>
+  nehaFeatures.statistics ? invoke("get_local_characters") : Promise.resolve([]);
 
 export interface CharacterStatisticsCriteria {
   character: CharacterInfo;
@@ -145,7 +151,7 @@ export interface CharacterStatisticsCriteria {
 }
 
 export const getCharacterStatistics = (criteria: CharacterStatisticsCriteria): Promise<CharacterStatistics> =>
-  invoke("get_character_statistics", { criteria });
+  nehaFeatures.statistics ? invoke("get_character_statistics", { criteria }) : noStatistics();
 
 export interface RaidProgressionCriteria {
   range: CharacterStatisticsCriteria["range"];
@@ -168,10 +174,10 @@ export interface RaidProgressionRangeCriteria {
 }
 
 export const getRaidProgressionRange = (criteria: RaidProgressionRangeCriteria): Promise<RaidProgressionRange> =>
-  invoke("get_raid_progression_range", { criteria });
+  nehaFeatures.statistics ? invoke("get_raid_progression_range", { criteria }) : noStatistics();
 
 export const getRaidProgressionStatistics = (criteria: RaidProgressionCriteria): Promise<RaidProgressionStatistics> =>
-  invoke("get_raid_progression_statistics", { criteria });
+  nehaFeatures.statistics ? invoke("get_raid_progression_statistics", { criteria }) : noStatistics();
 
 export interface PersonalBestCriteria {
   localPlayer: string;
@@ -192,7 +198,8 @@ export interface SyncArgs {
   failed: boolean;
 }
 
-export const sync = (args: SyncArgs): Promise<void> => invoke("sync", { ...args });
+export const sync = (args: SyncArgs): Promise<void> =>
+  nehaFeatures.logUpload ? invoke("sync", { ...args }) : Promise.resolve();
 
 export type DeleteEncountersArgs =
   | {
@@ -261,7 +268,7 @@ export const relaunchApp = async () => {
 };
 
 export const getSyncCandidates = (forceResync: boolean): Promise<number[]> =>
-  invoke("get_sync_candidates", { forceResync });
+  nehaFeatures.logUpload ? invoke("get_sync_candidates", { forceResync }) : Promise.resolve([]);
 
 export const loadEncounter = async (id: string): Promise<Encounter> => {
   if (!nehaFeatures.savedFights) throw new Error("Saved fights are not available in this build.");
