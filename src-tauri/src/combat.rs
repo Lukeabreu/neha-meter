@@ -148,6 +148,8 @@ pub struct CombatFeed {
     bosses: HashMap<u32, Boss>,
     // A summoned actor is never a row: its hits are its owner's, named by the spawn.
     summons: HashMap<u32, String>,
+    // What the zone put there on its own, monsters and bosses: never a row either.
+    npcs: HashSet<u32>,
     // The local player's name when no identity frame gave it: the owner of a summon that
     // appeared in the instant the local actor used a skill.
     local_name: Option<String>,
@@ -187,6 +189,7 @@ impl CombatFeed {
             party: HashSet::new(),
             bosses: HashMap::new(),
             summons: HashMap::new(),
+            npcs: HashSet::new(),
             local_name: None,
             last_local_use_ms: None,
             held: VecDeque::new(),
@@ -775,9 +778,11 @@ impl CombatFeed {
                     self.local_name = Some(owner.clone());
                 }
                 self.summons.insert(spawn.actor_id, owner.clone());
+                self.npcs.remove(&spawn.actor_id);
             }
             None => {
                 self.summons.remove(&spawn.actor_id);
+                self.npcs.insert(spawn.actor_id);
             }
         }
         let unowned = spawn.owner.is_none();
@@ -825,6 +830,7 @@ impl CombatFeed {
         }
         self.skill_classes.remove(&id);
         self.summons.remove(&id);
+        self.npcs.remove(&id);
         if let Some(actor) = self.actors.remove(&id) {
             log::info!(
                 "combat: despawn actor={id} name={} died={}",
@@ -846,7 +852,10 @@ impl CombatFeed {
     /// What a counted player gave to a player. Nothing for an amount of zero, which is
     /// also what a hit the target avoided comes with.
     fn heal(&self, timestamp_ms: u64, damage: &DamageRecord) -> Option<FeedMessage> {
-        let healer = damage.actor_id;
+        let healer = match self.summons.get(&damage.actor_id) {
+            Some(owner) => self.actor_named(owner)?,
+            None => damage.actor_id,
+        };
         let counted = damage.damage > 0
             && !damage.evaded
             && self.is_player(healer)
@@ -862,7 +871,9 @@ impl CombatFeed {
     fn hit(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<Hit> {
         let source = match self.summons.get(&damage.actor_id) {
             Some(owner) => self.actor_named(owner),
-            None => Some(damage.actor_id),
+            None => self
+                .may_be_a_player(damage.actor_id, damage.raw_skill_id)
+                .then_some(damage.actor_id),
         };
         let own = source.is_some() && source == self.local;
         let boss = self
@@ -904,6 +915,19 @@ impl CombatFeed {
         self.local == Some(actor_id) || self.actors.contains_key(&actor_id)
     }
 
+    // Identity frames only come with a zone load, so a player met later has none: it is
+    // told from a monster by the skill of a class it uses, and by not having been spawned
+    // by the zone.
+    fn may_be_a_player(&self, actor_id: u32, raw_skill_id: u32) -> bool {
+        if self.is_player(actor_id) || self.party_actors.contains(&actor_id) {
+            return true;
+        }
+        !self.npcs.contains(&actor_id)
+            && !self.bosses.contains_key(&actor_id)
+            && (self.skill_classes.contains_key(&actor_id)
+                || class_of_skill(raw_skill_id).is_some())
+    }
+
     // The local player first: two characters of other servers may share a name.
     // Actor ids are handed out again in the next map. The local player and the party's
     // names stay: they are the same people, and their identities come again with the map.
@@ -915,6 +939,7 @@ impl CombatFeed {
             .retain(|actor_id, _| Some(*actor_id) == local);
         self.vitals.retain(|actor_id, _| Some(*actor_id) == local);
         self.summons.clear();
+        self.npcs.clear();
         self.party_actors.clear();
         self.powered.retain(|actor_id| Some(*actor_id) == local);
         self.stagger_hits.clear();
@@ -2026,6 +2051,36 @@ mod tests {
     }
 
     #[test]
+    fn heal_of_a_summon_is_its_owner_s_and_a_monster_s_is_no_one_s() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael"]),
+            summon(600, "Kael"),
+            summon(601, "Nyla"),
+            spawn(602, MINION_CODE, false),
+            hit(10, 600, 300, 70),
+            hit(11, 601, 300, 80),
+            hit(12, 602, 300, 90),
+        ]);
+
+        let heals: Vec<(u64, u64, bool)> = events
+            .0
+            .try_iter()
+            .filter_map(|message| match message {
+                FeedMessage::Heal {
+                    player,
+                    amount,
+                    own,
+                    ..
+                } => Some((player.id, amount, own)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heals, [(301, 70, false)]);
+    }
+
+    #[test]
     fn despawned_summon_frees_its_id() {
         let (mut feed, events) = feed();
         feed.apply(party_of_three());
@@ -2147,10 +2202,10 @@ mod tests {
             skill_hit(5_076, 1_373_000_712),
         ]);
 
+        // The first hit is no one's yet: nothing but a skill of a class tells a player.
         assert_eq!(
             classes(events.next_events().unwrap()),
             [
-                (None, "Unknown".to_owned()),
                 (Some(13), "Assassin".to_owned()),
                 (Some(13), "Assassin".to_owned()),
             ]
@@ -2222,11 +2277,11 @@ mod tests {
         for (actor_id, (raw_skill_id, class_id)) in (1..).zip(expected) {
             let (mut feed, events) = feed_counting_everyone();
             feed.apply([skill_hit(actor_id, raw_skill_id)]);
-            assert_eq!(
-                events.next_events().unwrap()[0].source.class_id,
-                class_id,
-                "skill {raw_skill_id}"
-            );
+            let counted = events.next_events().unwrap_or_default();
+            let classes: Vec<Option<u32>> =
+                counted.iter().map(|event| event.source.class_id).collect();
+            let expected: Vec<Option<u32>> = class_id.map(Some).into_iter().collect();
+            assert_eq!(classes, expected, "skill {raw_skill_id}");
         }
     }
 
