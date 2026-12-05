@@ -10,6 +10,7 @@
 #### NEW
 
 - meter tabs: PARTY, SELF, TANK, BOSS and DETAILS now show the fight: effects with uptime and caster, healing by skill and healing received, damage taken by enemy skill with barriers, what the enemies did and the effects on the boss, and each death with the hits before it; Ctrl+Shift+1 to 6 switch the meter's tabs from anywhere (change or clear them in Settings, Shortcuts)
+- buff credit: rDPS, nDPS, rDMG, nDMG, rCon%, a skill's nDMG and nDPS, and Incapacitated Time are in the settings again and show real numbers, with a * on a number that partly rests on a buff with no confirmed value yet; PARTY and SELF show who gave how much to whom through which effect, TANK names each barrier's caster and the time under control, BOSS lists the interrupted enemy casts, and SELF shows how your casts ended
 - settings, General: Show Details is now on, also for installs that had it off, since the DETAILS tab shows every player's deaths and not only your own character; turning it off later sticks
 - updates: the meter now finds new versions by itself, at startup and every 15 minutes, and installs them from inside the app through a signed installer; a check that fails now says so instead of "no update available"
 - settings, Meter: Pin Me to Top lists your own row first, Dim Dead Players fades the row of a player who is dead, Full Numbers shows damage and DPS as 141,645 instead of 141.6k, Max Rows limits how many players the meter lists (your own row always stays), and Meter Opacity sets how see-through the meter is; each applies to the live and the mini meter as soon as you change it
@@ -22,7 +23,7 @@
 
 #### BUG FIXES
 
-- the settings page no longer offers options that could do nothing in AION 2: nDMG, rDMG, nDPS, rDPS, uDMG, uDPS, Contribution %, rCon%, Incapacitated Time, Counters, Skill Interrupts, the adjusted crit rate, the party splits, the buff options and the Buffs tab, the boss HP bar count, Start with Windows, Hide Logo in Screenshot, Auto Port Selection, Experimental Features, background blur, Hide Meter on Launch and Hide Logs on Launch; they come back when the meter has the data or the command behind them
+- the settings page no longer offers options that could do nothing in AION 2: uDMG, uDPS, Contribution %, Counters, Skill Interrupts, the adjusted crit rate, the party splits, the buff options and the Buffs tab, the boss HP bar count, Start with Windows, Hide Logo in Screenshot, Auto Port Selection, Experimental Features, background blur, Hide Meter on Launch and Hide Logs on Launch; they come back when the meter has the data or the command behind them
 - Auto Show/Hide waited the Hide Delay in milliseconds instead of seconds in the live meter, so it hid the meter at once
 - Auto Show/Hide never hid the live meter after a fight: it waited for the meter to hold no fight at all, which never happens. It now hides it the Hide Delay after the fight ends, as the mini meter does
 - Locked Opacity did not apply when Clickthrough was turned on from the meter's menu
