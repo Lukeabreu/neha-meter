@@ -93,6 +93,29 @@ export interface NehaCapture {
   last_loss_ms: number | null;
 }
 
+/** A timed run on a training dummy: only the local player's own hits count. */
+export interface NehaDummyRun {
+  state: "running" | "finished" | "cancelled";
+  run_id: string;
+  /** Null for a run without a time limit. */
+  length_s: number | null;
+  elapsed_s: number;
+  left_s: number | null;
+  label: string;
+  /** False once another player's effect was on the local player during the run. */
+  clean: boolean;
+  dps: number;
+  /** While running: percent ahead of the best run at the same elapsed time. */
+  pace_pct: number | null;
+  /** Once finished: percent against the best and against the previous run. */
+  vs_best_pct: number | null;
+  vs_last_pct: number | null;
+  new_best: boolean;
+  /** The runs this one is compared with, as they stood before it. */
+  best_dps: number | null;
+  last_dps: number | null;
+}
+
 export interface NehaSnapshot {
   origin: "live" | "replay" | "demo";
   status: "idle" | "active";
@@ -110,6 +133,7 @@ export interface NehaSnapshot {
   time_to_kill_ms?: number | null;
   enrage?: NehaEnrage | null;
   dummy?: boolean;
+  dummy_run?: NehaDummyRun | null;
   capture?: NehaCapture | null;
   map?: NehaMap | null;
 }
