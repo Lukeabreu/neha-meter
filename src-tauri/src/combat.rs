@@ -49,8 +49,13 @@ pub enum FeedMessage {
         id: u64,
         died: bool,
     },
-    /// What counted players gave to players since the last message: heals, never damage.
-    HealsLeftOut(u64),
+    /// Healing a counted player did to a player; `own` when the local player did it.
+    Heal {
+        timestamp_ms: u64,
+        player: Player,
+        amount: u64,
+        own: bool,
+    },
     /// A boss entered or left combat.
     BossCombat {
         timestamp_ms: u64,
@@ -108,11 +113,9 @@ impl FeedMessage {
             | Self::Revive { timestamp_ms, .. }
             | Self::Wipe { timestamp_ms }
             | Self::Stagger { timestamp_ms, .. }
-            | Self::OutsideBuff { timestamp_ms, .. } => Some(*timestamp_ms),
-            Self::LocalPlayer(_)
-            | Self::Hits(_)
-            | Self::HealsLeftOut(_)
-            | Self::CombatPower { .. } => None,
+            | Self::OutsideBuff { timestamp_ms, .. }
+            | Self::Heal { timestamp_ms, .. } => Some(*timestamp_ms),
+            Self::LocalPlayer(_) | Self::Hits(_) | Self::CombatPower { .. } => None,
         }
     }
 }
@@ -153,7 +156,6 @@ pub struct CombatFeed {
     // nothing is decided: the records wait and are replayed in order once it is known.
     held: VecDeque<(u64, CombatRecord)>,
     held_dropped: u64,
-    healed: u64,
     map: Option<u32>,
     vitals: HashMap<u32, Vital>,
     // The members other than the local player, by the ids their health comes with.
@@ -189,7 +191,6 @@ impl CombatFeed {
             last_local_use_ms: None,
             held: VecDeque::new(),
             held_dropped: 0,
-            healed: 0,
             map: None,
             vitals: HashMap::new(),
             party_actors: HashSet::new(),
@@ -251,9 +252,16 @@ impl CombatFeed {
                     if !self.outside_buffs.is_empty() {
                         self.tell_outside_buffs(timestamp_ms, &mut hits);
                     }
-                    let hit = self.hit(timestamp_ms, &damage);
+                    // The wire does not tell a heal from a hit: what lands on a player is a
+                    // heal, or the share of a monster's hit that a barrier took.
+                    let on_player = self.is_player(damage.target_id);
+                    let (heal, hit) = if on_player {
+                        (self.heal(timestamp_ms, &damage), None)
+                    } else {
+                        (None, self.hit(timestamp_ms, &damage))
+                    };
                     log::debug!(
-                        "combat: damage actor={} target={} skill={} raw_skill={} damage={} crit={} side={:?} dot={} extra_hits={} extra_hit_damage={} cast={:?} actor_heal={} on_player={} counted={} boss={}",
+                        "combat: damage actor={} target={} skill={} raw_skill={} damage={} crit={} side={:?} dot={} perfect={} double={} parried={} blocked={} perfect_block={} evaded={} extra_hits={} extra_hit_damage={} cast={:?} actor_heal={} on_player={} heal={} counted={} boss={}",
                         damage.actor_id,
                         damage.target_id,
                         damage.skill_id,
@@ -262,15 +270,25 @@ impl CombatFeed {
                         damage.critical,
                         damage.side,
                         damage.over_time,
+                        damage.perfect,
+                        damage.double,
+                        damage.parried,
+                        damage.blocked,
+                        damage.perfect_block,
+                        damage.evaded,
                         damage.extra_hits,
                         damage.extra_hit_damage,
                         damage.cast_id,
                         damage.actor_heal,
-                        self.is_player(damage.target_id),
+                        on_player,
+                        heal.is_some(),
                         hit.as_ref().is_some_and(|hit| hit.event.is_some()),
                         hit.as_ref().is_some_and(|hit| hit.boss.is_some())
                     );
                     hits.extend(hit);
+                    if let Some(heal) = heal {
+                        self.emit(&mut hits, heal);
+                    }
                 }
                 CombatRecord::Spawn(spawn) => self.spawn(timestamp_ms, &spawn),
                 CombatRecord::Health(health) => self.health(timestamp_ms, health, &mut hits),
@@ -607,10 +625,6 @@ impl CombatFeed {
         if !hits.is_empty() {
             self.send(FeedMessage::Hits(std::mem::take(hits)));
         }
-        if self.healed > 0 {
-            let healed = std::mem::take(&mut self.healed);
-            self.send(FeedMessage::HealsLeftOut(healed));
-        }
     }
 
     fn send(&mut self, message: FeedMessage) {
@@ -829,17 +843,23 @@ impl CombatFeed {
         Some(boss)
     }
 
+    /// What a counted player gave to a player. Nothing for an amount of zero, which is
+    /// also what a hit the target avoided comes with.
+    fn heal(&self, timestamp_ms: u64, damage: &DamageRecord) -> Option<FeedMessage> {
+        let healer = damage.actor_id;
+        let counted = damage.damage > 0
+            && !damage.evaded
+            && self.is_player(healer)
+            && self.counts(healer, self.actors.get(&healer));
+        counted.then(|| FeedMessage::Heal {
+            timestamp_ms,
+            player: self.player(healer),
+            amount: u64::from(damage.damage),
+            own: self.local == Some(healer),
+        })
+    }
+
     fn hit(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<Hit> {
-        // The wire does not tell a heal from a hit: what lands on a player is a heal, or
-        // the share of a monster's hit that a barrier took.
-        if self.is_player(damage.target_id) {
-            if self.is_player(damage.actor_id)
-                && self.counts(damage.actor_id, self.actors.get(&damage.actor_id))
-            {
-                self.healed += u64::from(damage.damage);
-            }
-            return None;
-        }
         let source = match self.summons.get(&damage.actor_id) {
             Some(owner) => self.actor_named(owner),
             None => Some(damage.actor_id),
@@ -855,7 +875,7 @@ impl CombatFeed {
             // local player hits is its target, and theirs keep no fight of its open.
             .filter(|boss| !boss.dummy || own)
             .cloned();
-        if boss.is_some() && !damage.over_time {
+        if boss.is_some() && !damage.over_time && !damage.evaded {
             if self.stagger_hits_ms != timestamp_ms {
                 self.stagger_hits.clear();
                 self.stagger_hits_ms = timestamp_ms;
@@ -868,7 +888,9 @@ impl CombatFeed {
         }
         let event = source
             .and_then(|source| self.damage_event(timestamp_ms, damage, source, boss.is_some()));
-        (boss.is_some() || event.is_some()).then_some(Hit {
+        // A hit the target avoided shows no fight going on: uncounted, it tells nothing.
+        let told = event.is_some() || (boss.is_some() && !damage.evaded);
+        told.then_some(Hit {
             timestamp_ms,
             boss,
             own,
@@ -929,25 +951,15 @@ impl CombatFeed {
         source: u32,
         on_boss: bool,
     ) -> Option<CombatEvent> {
-        let actor = self.actors.get(&source);
-        if !self.counts(source, actor) {
+        if !self.counts(source, self.actors.get(&source)) {
             return None;
         }
         if let Some(class) = class_of_skill(damage.raw_skill_id) {
             self.skill_classes.insert(source, class);
         }
-        let class = actor
-            .and_then(|actor| actor.job)
-            .and_then(class_of_job)
-            .or_else(|| self.skill_classes.get(&source).copied());
         Some(CombatEvent {
             timestamp_ms,
-            source: Player {
-                id: u64::from(source),
-                name: actor.map_or_else(|| format!("#{source}"), |actor| actor.name.clone()),
-                class_id: class.map(|(id, _)| id),
-                class_name: class.map_or(UNKNOWN_CLASS, |(_, name)| name).to_owned(),
-            },
+            source: self.player(source),
             skill: skill(damage),
             target_id: u64::from(damage.target_id),
             target_kind: if on_boss {
@@ -964,7 +976,27 @@ impl CombatFeed {
             guaranteed_critical: neha_catalog::guaranteed_critical(damage.raw_skill_id),
             cast_id: damage.cast_id,
             over_time: damage.over_time,
+            perfect: damage.perfect,
+            double: damage.double,
+            parried: damage.parried || damage.blocked || damage.perfect_block,
+            evaded: damage.evaded,
+            extra_hits: damage.extra_hits,
+            extra_damage: u64::from(damage.extra_hit_damage),
         })
+    }
+
+    fn player(&self, actor_id: u32) -> Player {
+        let actor = self.actors.get(&actor_id);
+        let class = actor
+            .and_then(|actor| actor.job)
+            .and_then(class_of_job)
+            .or_else(|| self.skill_classes.get(&actor_id).copied());
+        Player {
+            id: u64::from(actor_id),
+            name: actor.map_or_else(|| format!("#{actor_id}"), |actor| actor.name.clone()),
+            class_id: class.map(|(id, _)| id),
+            class_name: class.map_or(UNKNOWN_CLASS, |(_, name)| name).to_owned(),
+        }
     }
 }
 
@@ -1067,6 +1099,12 @@ mod tests {
                 extra_hit_damage: 900,
                 cast_id: Some(41),
                 actor_heal: 0,
+                blocked: false,
+                parried: false,
+                perfect: false,
+                double: false,
+                perfect_block: false,
+                evaded: false,
             }),
         )
     }
@@ -1183,7 +1221,7 @@ mod tests {
             self.0
                 .try_iter()
                 .filter(|message| {
-                    !matches!(message, FeedMessage::Hits(_) | FeedMessage::HealsLeftOut(_))
+                    !matches!(message, FeedMessage::Hits(_) | FeedMessage::Heal { .. })
                 })
                 .collect()
         }
@@ -1369,46 +1407,193 @@ mod tests {
         assert_eq!(observed, [(11, true, true), (14, true, true)]);
     }
 
-    #[test]
-    fn heal_on_a_player_adds_nothing_and_is_reported_apart() {
-        let (mut feed, events) = feed();
-        feed.apply(party_of_three());
-        let (_, CombatRecord::Damage(heal)) = hit(12, 301, 302, 700) else {
+    fn with_outcome(
+        (timestamp_ms, record): (u64, CombatRecord),
+        change: impl FnOnce(&mut DamageRecord),
+    ) -> (u64, CombatRecord) {
+        let CombatRecord::Damage(mut damage) = record else {
             unreachable!()
         };
+        change(&mut damage);
+        (timestamp_ms, CombatRecord::Damage(damage))
+    }
+
+    fn avoided(timestamp_ms: u64, actor_id: u32, target_id: u32) -> (u64, CombatRecord) {
+        with_outcome(hit(timestamp_ms, actor_id, target_id, 0), |damage| {
+            damage.evaded = true;
+        })
+    }
+
+    #[test]
+    fn heal_on_a_player_is_no_hit_and_is_told_with_its_healer() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
         feed.apply([
             roster(&["Neha", "Kael", "Mira"]),
             hit(10, 301, 300, 4_000),
             hit(11, 302, 302, 1_500),
-            (
-                12,
-                CombatRecord::Damage(DamageRecord {
-                    over_time: true,
-                    ..heal
-                }),
-            ),
+            with_outcome(hit(12, 301, 302, 700), |heal| heal.over_time = true),
             hit(13, 777, 300, 900),
             // A barrier tick names the monster it held off with the caster's skill.
             skill_hit(5_076, 18_010_000),
             hit(14, 300, 5_076, 100),
+            hit(15, 300, 301, 250),
+            // Nothing was given: an effect put on a player, and a hit one of them avoided.
+            hit(16, 301, 302, 0),
+            avoided(17, 301, 302),
         ]);
 
-        let messages: Vec<FeedMessage> = events
+        let mut heals = Vec::new();
+        let mut counted = Vec::new();
+        for message in events.0.try_iter() {
+            match message {
+                FeedMessage::Heal {
+                    timestamp_ms,
+                    player,
+                    amount,
+                    own,
+                } => heals.push((timestamp_ms, player.name, amount, own)),
+                FeedMessage::Hits(hits) => counted.extend(
+                    hits.into_iter()
+                        .filter_map(|hit| hit.event)
+                        .map(|event| (event.source.id, event.target_id)),
+                ),
+                FeedMessage::LocalPlayer(_) => {}
+                other => panic!("unexpected message: {other:?}"),
+            }
+        }
+        assert_eq!(
+            heals,
+            [
+                (10, "Kael".to_owned(), 4_000, false),
+                (11, "Mira".to_owned(), 1_500, false),
+                (12, "Kael".to_owned(), 700, false),
+                (15, "Neha".to_owned(), 250, true),
+            ]
+        );
+        assert_eq!(counted, [(300, 5_076)]);
+    }
+
+    #[test]
+    fn heal_of_a_player_that_is_not_counted_is_not_told() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([hit(10, 301, 300, 4_000)]);
+
+        assert!(
+            events
+                .0
+                .try_iter()
+                .all(|message| !matches!(message, FeedMessage::Heal { .. }))
+        );
+    }
+
+    #[test]
+    fn heal_comes_after_the_hits_decoded_before_it() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            identity(300, "Neha", 26, true),
+            hit(10, 300, 9_001, 100),
+            hit(11, 300, 300, 500),
+            hit(12, 300, 9_001, 100),
+        ]);
+
+        let order: Vec<&str> = events
             .0
             .try_iter()
-            .filter(|message| !matches!(message, FeedMessage::LocalPlayer(_)))
+            .filter_map(|message| match message {
+                FeedMessage::Hits(_) => Some("hits"),
+                FeedMessage::Heal { .. } => Some("heal"),
+                _ => None,
+            })
             .collect();
-        let [FeedMessage::Hits(hits), FeedMessage::HealsLeftOut(healed)] = messages.as_slice()
-        else {
-            panic!("unexpected messages: {messages:?}");
-        };
-        let counted: Vec<(u64, u64)> = hits
-            .iter()
-            .filter_map(|hit| hit.event.as_ref())
-            .map(|event| (event.source.id, event.target_id))
+        assert_eq!(order, ["hits", "heal", "hits"]);
+    }
+
+    #[test]
+    fn hit_carries_how_it_landed() {
+        let (mut feed, events) = feed_counting_everyone();
+        feed.apply([
+            hit(10, 300, 9_001, 100),
+            with_outcome(hit(11, 300, 9_001, 100), |damage| {
+                damage.perfect = true;
+                damage.double = true;
+            }),
+            with_outcome(hit(12, 300, 9_001, 100), |damage| damage.parried = true),
+            with_outcome(hit(13, 300, 9_001, 100), |damage| damage.blocked = true),
+            with_outcome(hit(14, 300, 9_001, 1), |damage| {
+                damage.perfect_block = true;
+            }),
+        ]);
+
+        let landed: Vec<(bool, bool, bool, bool)> = events
+            .next_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| {
+                assert_eq!((event.extra_hits, event.extra_damage), (3, 900));
+                (event.perfect, event.double, event.parried, event.evaded)
+            })
             .collect();
-        assert_eq!(counted, [(300, 5_076)]);
-        assert_eq!(*healed, 4_000 + 1_500 + 700);
+        assert_eq!(
+            landed,
+            [
+                (false, false, false, false),
+                (true, true, false, false),
+                (false, false, true, false),
+                (false, false, true, false),
+                (false, false, true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn avoided_hit_is_told_only_when_it_is_counted() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            identity(300, "Neha", 26, true),
+            identity(301, "Kael", 7, false),
+            spawn(AULDOR, AULDOR_CODE, true),
+            avoided(10, 301, AULDOR),
+            avoided(11, 300, AULDOR),
+            avoided(12, 300, 9_001),
+        ]);
+
+        let told: Vec<(u64, bool, bool, u64)> = events
+            .next_hits()
+            .unwrap()
+            .into_iter()
+            .map(|hit| {
+                let event = hit.event.expect("an avoided hit is told for its event");
+                (
+                    hit.timestamp_ms,
+                    hit.boss.is_some(),
+                    event.evaded,
+                    event.damage,
+                )
+            })
+            .collect();
+        assert_eq!(told, [(11, true, true, 0), (12, false, true, 0)]);
+    }
+
+    #[test]
+    fn avoided_hit_takes_nothing_off_the_stagger_gauge() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            spawn(AULDOR, AULDOR_CODE, true),
+            avoided(20, 300, AULDOR),
+            gauge(20, AULDOR, 1_790),
+            avoided(30, 300, AULDOR),
+            hit(30, 301, AULDOR, 100),
+            gauge(30, AULDOR, 1_780),
+        ]);
+
+        assert_eq!(
+            staggers(&events.others()),
+            [(10, None), (10, Some(301))],
+            "the hit that was avoided is no cause of a drop"
+        );
     }
 
     #[test]

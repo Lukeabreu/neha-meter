@@ -208,6 +208,8 @@ pub struct Blow {
     pub on_dummy: bool,
     /// Not a tick of damage over time, which goes on after the player stopped.
     pub direct: bool,
+    /// The target avoided the hit: it neither starts a run nor is one more hit of one.
+    pub avoided: bool,
     /// `None` when the meter does not count the hit, as while paused.
     pub damage: Option<u64>,
 }
@@ -354,7 +356,7 @@ impl Runs {
         if !self.settings.auto {
             return Routed::Pass;
         }
-        let direct = blow.direct && blow.own && blow.on_dummy;
+        let direct = blow.direct && blow.own && blow.on_dummy && !blow.avoided;
         let rested = self.last_direct_ms.is_none_or(|last| {
             u128::from(blow.timestamp_ms.saturating_sub(last)) >= self.timing.rest.as_millis()
         });
@@ -365,6 +367,7 @@ impl Runs {
             return match (blow.own, blow.on_dummy, blow.damage) {
                 (false, ..) | (true, true, None) => Routed::LeftOut,
                 (true, false, _) => Routed::Pass,
+                (true, true, Some(_)) if blow.avoided => Routed::Pass,
                 (true, true, Some(damage)) => {
                     run.count(blow.timestamp_ms, damage);
                     Routed::Count
@@ -653,6 +656,7 @@ mod tests {
             own: true,
             on_dummy: true,
             direct: true,
+            avoided: false,
             damage: Some(damage),
         }
     }
@@ -744,6 +748,28 @@ mod tests {
         };
         assert_eq!(hit(&mut runs, tick), Routed::LeftOut);
         assert_eq!(hit(&mut runs, own(76_000, 500)), Routed::Start);
+    }
+
+    #[test]
+    fn avoided_hit_neither_starts_a_run_nor_keeps_one_going() {
+        let mut runs = runs();
+        let avoided = |timestamp_ms| Blow {
+            avoided: true,
+            ..own(timestamp_ms, 0)
+        };
+        assert_eq!(hit(&mut runs, avoided(500)), Routed::LeftOut);
+        assert!(runs.view(0).is_none());
+
+        // Nor is it a hit the player has to rest from before the next run.
+        assert_eq!(hit(&mut runs, own(1_000, 100)), Routed::Start);
+        assert_eq!(hit(&mut runs, own(5_000, 100)), Routed::Count);
+        assert_eq!(hit(&mut runs, avoided(9_000)), Routed::Pass);
+        assert_eq!(runs.deadline_ms(), Some(15_000));
+        assert_eq!(runs.advance(15_000), Some(15_000));
+
+        let view = runs.view(0).unwrap();
+        assert_eq!(view.state, RunState::Cancelled);
+        assert_eq!((view.elapsed_s, view.dps), (4.0, 50.0));
     }
 
     #[test]
