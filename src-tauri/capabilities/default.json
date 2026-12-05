@@ -15,6 +15,7 @@
     "core:window:allow-set-ignore-cursor-events",
     "log:default",
     "global-shortcut:allow-register",
-    "global-shortcut:allow-unregister-all"
+    "global-shortcut:allow-unregister-all",
+    "updater:default"
   ]
 }

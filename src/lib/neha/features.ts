@@ -40,7 +40,7 @@ export const nehaFeatures: Record<
   // The Stats pages: a character's statistics and the raid progression.
   statistics: false,
   // Looking for a new version and installing it from inside the app.
-  appUpdate: false,
+  appUpdate: true,
   // Copying a picture of the table to the clipboard: the backend has no clipboard plugin.
   screenshot: false,
   // The store of finished fights: the list, a fight's detail, favorites, the delete tools

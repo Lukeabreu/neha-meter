@@ -214,8 +214,7 @@ export class SkillCastInfo {
 
 export class UpdateInfo {
   available = $state(false);
-  isBeta = $state(false);
-  manifest: Update | { body?: string } | undefined = $state(undefined);
+  manifest: Update | undefined = $state(undefined);
 }
 
 export const settings = new Settings();

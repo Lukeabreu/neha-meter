@@ -123,15 +123,22 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+      # The updater key reaches this step only, and pull requests never run it. The build
+      # signs the installer and writes its signature next to it, which the release publishes.
       - name: Bundle installer
         if: github.event_name != 'pull_request'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build
 
       - uses: actions/upload-artifact@v7
         if: github.event_name != 'pull_request'
         with:
           name: neha-meter-windows-x64
-          path: target/release/bundle/nsis/*.exe
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.exe.sig
           if-no-files-found: error
           retention-days: 14
 
@@ -146,16 +153,34 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Fetch the installer this run built
         run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name neha-meter-windows-x64 --dir installer
 
-      # The installer carries the app version in its name, so a tag that does not
-      # match what was built fails here instead of publishing a mislabelled release.
+      # The installer carries the app version in its name, so a tag that does not match
+      # what was built fails here instead of publishing a mislabelled release. The release
+      # stays a draft until latest.json is attached: the updater reads the newest published
+      # release, which must never be one without its manifest.
       - name: Publish the release
         run: |
           version="${GITHUB_REF_NAME#v}"
-          ls installer/*"_${version}_"*.exe
-          gh release create "$GITHUB_REF_NAME" installer/*.exe \
+          built="installer/Neha Meter_${version}_x64-setup.exe"
+          ls "$built" "$built.sig"
+          # GitHub would serve the space of the name as a dot; the manifest needs the served name.
+          installer="installer/Neha.Meter_${version}_x64-setup.exe"
+          mv "$built" "$installer"
+          mv "$built.sig" "$installer.sig"
+          gh release create "$GITHUB_REF_NAME" "$installer" "$installer.sig" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Neha Meter $version" \
-            --generate-notes
+            --generate-notes \
+            --draft
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          .github/scripts/updater-manifest.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" \
+            "$installer" "$installer.sig" notes.md > latest.json
+          cat latest.json
+          gh release upload "$GITHUB_REF_NAME" latest.json --repo "$GITHUB_REPOSITORY"
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

@@ -163,6 +163,15 @@ export const noUpdateAvailable: AddToastProps<ToastData> = {
   closeDelay: 2000
 };
 
+export const updateCheckFailed: AddToastProps<ToastData> = {
+  data: {
+    title: "",
+    description: "The update check failed, please try again later",
+    color: error
+  },
+  closeDelay: 4000
+};
+
 export const bannedEvent: AddToastProps<ToastData> = {
   data: {
     title: "Banned Player Detected",
