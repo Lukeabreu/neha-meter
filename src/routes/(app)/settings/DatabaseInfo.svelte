@@ -7,7 +7,7 @@
   import { fade } from "svelte/transition";
 
   const {
-    elements: { trigger, portalled, overlay, content, title, description, close },
+    elements: { portalled, overlay, content, title, description, close },
     states: { open }
   } = createDialog();
 
@@ -36,8 +36,11 @@
 
   let shortEncounterCount = $derived(encounterDbInfo.totalEncounters - encounterDbInfo.totalEncountersFiltered);
 
+  // Opened here and not by a trigger element: a trigger opens the dialog on Enter or Space
+  // without the button's click handler, and it came up with no text and no action.
   function openConfirmation(title: string, message: string, action: () => Promise<void>) {
     dialogInfo = { title, message, action };
+    $open = true;
   }
 
   async function runCleanup(action: () => Promise<void>) {
@@ -106,7 +109,6 @@
           ? 'bg-neutral-700 text-neutral-300'
           : 'bg-accent-600/80 hover:bg-accent-600/70'}"
         disabled={optimized || actionInProgress}
-        use:melt={$trigger}
         onclick={() => {
           openConfirmation(
             "Optimize Database",
@@ -158,7 +160,6 @@
         <button
           class="shrink-0 rounded-md bg-red-800 px-3 py-1.5 hover:bg-red-800/80 disabled:cursor-not-allowed disabled:opacity-50"
           disabled={!cutoffDate || actionInProgress || encounterDbInfo.totalEncounters === 0}
-          use:melt={$trigger}
           onclick={() => {
             const before = new Date(`${cutoffDate}T00:00:00`).getTime();
             const formattedDate = new Date(`${cutoffDate}T00:00:00`).toLocaleDateString();
@@ -193,7 +194,6 @@
         <button
           class="shrink-0 rounded-md bg-red-800 px-3 py-1.5 hover:bg-red-800/80 disabled:cursor-not-allowed disabled:opacity-50"
           disabled={shortEncounterCount <= 0 || actionInProgress}
-          use:melt={$trigger}
           onclick={() => {
             openConfirmation(
               "Delete Short Encounters",
@@ -222,7 +222,6 @@
         <button
           class="shrink-0 rounded-md bg-red-800 px-3 py-1.5 hover:bg-red-800/80 disabled:cursor-not-allowed disabled:opacity-50"
           disabled={actionInProgress || encounterDbInfo.totalEncounters === 0}
-          use:melt={$trigger}
           onclick={() => {
             openConfirmation(
               "Delete Uncleared Encounters",
@@ -245,7 +244,6 @@
         <button
           class="shrink-0 rounded-md bg-red-700 px-3 py-1.5 hover:bg-red-700/80 disabled:cursor-not-allowed disabled:opacity-50"
           disabled={actionInProgress || encounterDbInfo.totalEncounters === 0}
-          use:melt={$trigger}
           onclick={() => {
             openConfirmation(
               "Delete All Encounters",

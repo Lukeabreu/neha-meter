@@ -61,7 +61,7 @@
         </div>
       {:else}
         <div class="text-white">
-          {enc.encounter!.encounterDamageStats.dps.toLocaleString()}
+          {Math.round(enc.encounter!.encounterDamageStats.dps).toLocaleString()}
         </div>
       {/if}
     </div>

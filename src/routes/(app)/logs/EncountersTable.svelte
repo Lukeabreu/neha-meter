@@ -77,7 +77,7 @@
               <p class="rounded-sm bg-accent-500/25 px-1 text-xs text-neutral-100" data-cell="dummy">{dummyTag}</p>
             {/if}
             {#if place}
-              <QuickTooltip tooltip="Dungeon and difficulty" class="truncate rounded-sm bg-neutral-700/80 px-1 text-xs">
+              <QuickTooltip tooltip={place} class="truncate rounded-sm bg-neutral-700/80 px-1 text-xs">
                 <span data-cell="place">{place}</span>
               </QuickTooltip>
             {/if}
@@ -118,19 +118,19 @@
         </QuickTooltip>
       {/if}
     </td>
-    <td class="p-3">
-      <div class="flex mask-r-from-80% mask-r-to-100%" data-cell="party">
+    <td class="px-2 py-3">
+      <div class="flex mask-r-from-90% mask-r-to-100%" data-cell="party">
         {#each party(encounter) as member (member.name)}
           <QuickTooltip
             tooltip={className(member.classId) ? `${member.name} · ${className(member.classId)}` : member.name}
             class="shrink-0"
           >
-            <img src={getClassIcon(member.classId)} alt={member.name} class="size-8" />
+            <img src={getClassIcon(member.classId)} alt={member.name} class="size-5.5 xl:size-8" />
           </QuickTooltip>
         {/each}
       </div>
     </td>
-    <td class="p-1">
+    <td class="hidden p-1 lg:table-cell">
       <div class="flex items-center gap-1" data-cell="local-player">
         {#if localPlayerIndex >= 0}
           <img src={getClassIcon(encounter.classes[localPlayerIndex])} alt="" class="size-5 shrink-0" />
@@ -141,7 +141,12 @@
       </div>
     </td>
     <td class="hidden p-1 text-right md:table-cell" data-cell="dps">
-      <QuickTooltip tooltip="{Math.round(encounter.myDps).toLocaleString()} DPS" class="ml-auto w-fit">
+      <QuickTooltip
+        tooltip="{encounter.localPlayer ? `${encounter.localPlayer}: ` : ''}{Math.round(
+          encounter.myDps
+        ).toLocaleString()} DPS"
+        class="ml-auto w-fit"
+      >
         {abbreviateNumber(encounter.myDps)}
       </QuickTooltip>
     </td>
@@ -174,9 +179,9 @@
   <thead class="sticky top-0 z-10 bg-[#121212]/95 shadow-lg backdrop-blur-lg">
     <tr>
       {#if !selectMode}
-        {@render sortHeader("id", "ID", "w-16 p-3")}
+        {@render sortHeader("id", "ID", "w-12 px-2 py-3")}
       {:else}
-        <th class="w-16 p-3">
+        <th class="w-12 px-2 py-3">
           <input
             type="checkbox"
             checked={allSelected}
@@ -195,12 +200,12 @@
           />
         </th>
       {/if}
-      <th class="w-[28%] p-3 text-left">Encounter</th>
-      <th class="w-28 px-1 text-left">Result</th>
-      <th class="p-3 text-left">Party</th>
-      <th class="w-24 px-1 text-left lg:w-32">Name</th>
-      {@render sortHeader("my_dps", "DPS", "hidden w-24 px-1 text-right md:table-cell")}
-      {@render sortHeader("duration", "Duration", "w-24 px-1 text-right")}
+      <th class="w-[33%] p-3 text-left">Encounter</th>
+      <th class="w-20 px-1 text-left">Result</th>
+      <th class="truncate px-2 py-3 text-left">Party</th>
+      <th class="hidden w-32 px-1 text-left lg:table-cell">Name</th>
+      {@render sortHeader("my_dps", "DPS", "hidden w-16 px-1 text-right md:table-cell")}
+      {@render sortHeader("duration", "Duration", "w-20 px-1 text-right lg:w-24")}
       <th class="w-24 pr-2 text-right xl:w-36">Date</th>
     </tr>
   </thead>

@@ -12,9 +12,10 @@
   let { encounter }: { encounter: Encounter } = $props();
   const id = (page.params.id || "").toLocaleString();
 
-  let bossPlace = $derived(
-    bossPlaceLabel((encounter.currentBoss ?? encounter.entities[encounter.currentBossName])?.neha)
-  );
+  let boss = $derived((encounter.currentBoss ?? encounter.entities[encounter.currentBossName])?.neha);
+  let bossPlace = $derived(bossPlaceLabel(boss));
+  // A dungeon is its own map, so the map is named only when it says more than the dungeon.
+  let mapName = $derived(encounter.neha?.map?.name === boss?.dungeon ? undefined : encounter.neha?.map?.name);
   let dummy = $derived(encounter.neha?.dummy ?? false);
   let result = $derived(fightResult({ cleared: encounter.cleared, dummy, bossHpPct: encounter.neha?.bossHpPct }));
 
@@ -74,8 +75,8 @@
           {#if bossPlace}
             <span class="truncate text-sm font-normal text-neutral-400" title="Dungeon and difficulty">{bossPlace}</span>
           {/if}
-          {#if encounter.neha?.map?.name}
-            <span class="truncate text-sm font-normal text-neutral-400" title="Map">{encounter.neha.map.name}</span>
+          {#if mapName}
+            <span class="truncate text-sm font-normal text-neutral-400" title="Map">{mapName}</span>
           {/if}
         </h1>
       </div>
