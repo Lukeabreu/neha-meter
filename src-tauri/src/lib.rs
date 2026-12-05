@@ -30,6 +30,12 @@ const MINI_METER_SIZE: (f64, f64) = (1280.0, 200.0);
 const DEMO_TICK_MS: u64 = 200;
 const DEMO_HEARTBEAT_TICKS: u64 = 150;
 const DEMO_LOCAL_PLAYER: &str = "Neha";
+const DEMO_BOSS_ID: u64 = 9_000;
+// Divine Auldor, whose rage time the catalog knows.
+const DEMO_BOSS_CODE: u32 = 2_320_218;
+const DEMO_BOSS_HP: u64 = 4_500_000;
+const DEMO_REST_TICKS: u64 = 50;
+const DEMO_LOSSY_TICKS: std::ops::Range<u64> = 100..125;
 // Bursts of hits are folded into one snapshot per interval; the first hit after a quiet
 // spell is still emitted at once.
 const FEED_MIN_INTERVAL: Duration = Duration::from_millis(100);
@@ -109,35 +115,96 @@ struct MeterUpdate {
     capture: Option<live::CaptureState>,
 }
 
-#[derive(Debug)]
+/// A boss fight on a loop: a pull, the kill, a short rest, the next pull.
+#[derive(Debug, Default)]
 struct DemoEncounter {
     tick: u64,
+    pulls: u64,
+    fight_tick: u64,
+    boss_hp: u64,
+    rest: u64,
+    hits: [u32; 4],
 }
 
 impl DemoEncounter {
-    fn next_events(&mut self) -> Vec<CombatEvent> {
-        self.tick = self.tick.wrapping_add(1);
-        let now = now_ms();
-        let players = demo_players();
-        let skills = demo_skills();
-        let first = (self.tick as usize - 1) % players.len();
-        let mut events = vec![demo_damage(
-            now,
-            players[first].clone(),
-            skills[first].clone(),
-            self.tick,
-        )];
+    /// Plays one tick into `encounter` and returns the capture state to show with it.
+    fn step(&mut self, encounter: &mut Encounter, now: u64) -> live::CaptureState {
+        self.tick += 1;
+        if self.boss_hp == 0 {
+            if self.rest > 0 {
+                self.rest -= 1;
+                return self.capture(now);
+            }
+            self.pulls += 1;
+            self.boss_hp = DEMO_BOSS_HP;
+            self.fight_tick = 0;
+        }
+        self.fight_tick += 1;
+        let boss = Boss {
+            id: DEMO_BOSS_ID + self.pulls,
+            name: "Divine Auldor".to_owned(),
+            hp: self.boss_hp,
+            max_hp: DEMO_BOSS_HP,
+            npc_code: DEMO_BOSS_CODE,
+            dummy: false,
+        };
+        for event in self.next_events(now) {
+            encounter.observe(now, Some(&boss));
+            self.boss_hp = self.boss_hp.saturating_sub(event.damage);
+            encounter.apply(event);
+        }
+        encounter.health(boss.id, self.boss_hp, now);
+        if self.boss_hp == 0 {
+            self.rest = DEMO_REST_TICKS;
+        }
+        self.capture(now)
+    }
 
+    fn next_events(&mut self, now: u64) -> Vec<CombatEvent> {
+        let players = demo_players();
+        let first = (self.tick as usize - 1) % players.len();
+        let mut events = vec![self.hit(now, first, self.tick)];
         if self.tick.is_multiple_of(3) {
-            let second = (first + 1) % players.len();
-            events.push(demo_damage(
-                now,
-                players[second].clone(),
-                skills[second].clone(),
-                self.tick + 5,
-            ));
+            events.push(self.hit(now, (first + 1) % players.len(), self.tick + 5));
+        }
+        if self.tick.is_multiple_of(5) {
+            let [_, _, ranger, _] = players;
+            events.push(CombatEvent {
+                damage: 300 + (self.tick % 7) * 40,
+                critical: false,
+                position: None,
+                over_time: true,
+                ..demo_damage(now, ranger, demo_tick_skill(), self.tick)
+            });
         }
         events
+    }
+
+    // Two hits per use, so a use is not the same count as a hit.
+    fn hit(&mut self, now: u64, index: usize, tick: u64) -> CombatEvent {
+        let players = demo_players();
+        let skills = demo_skills();
+        self.hits[index] += 1;
+        let mut event = demo_damage(now, players[index].clone(), skills[index].clone(), tick);
+        event.cast_id = Some((self.hits[index] / 2) % 256);
+        if index == 1 && tick.is_multiple_of(3) {
+            event.critical = true;
+            event.guaranteed_critical = true;
+        }
+        event
+    }
+
+    // Demo only: a few seconds of every pull are shown as having lost capture data.
+    fn capture(&self, now: u64) -> live::CaptureState {
+        let lossy = self.boss_hp > 0 && DEMO_LOSSY_TICKS.contains(&self.fight_tick);
+        live::CaptureState {
+            lossy,
+            gaps: u64::from(lossy),
+            gap_bytes: if lossy { 1_460 } else { 0 },
+            resyncs: u64::from(lossy),
+            discarded_bytes: if lossy { 212 } else { 0 },
+            last_loss_ms: lossy.then_some(now),
+        }
     }
 }
 
@@ -189,6 +256,13 @@ fn demo_skills() -> [Skill; 4] {
             name: "Julgamento".to_owned(),
         },
     ]
+}
+
+fn demo_tick_skill() -> Skill {
+    Skill {
+        id: 105,
+        name: "Veneno".to_owned(),
+    }
 }
 
 fn demo_damage(timestamp_ms: u64, source: Player, skill: Skill, tick: u64) -> CombatEvent {
@@ -537,7 +611,7 @@ fn build_tray(
 
 fn start_demo(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut demo = DemoEncounter { tick: 0 };
+        let mut demo = DemoEncounter::default();
         let mut generation = 0;
         let mut emit_failing = false;
         let mut lock_poisoned = false;
@@ -550,7 +624,7 @@ fn start_demo(app: AppHandle) {
             let current_generation = state.generation.load(Ordering::Relaxed);
             if current_generation != generation {
                 generation = current_generation;
-                demo = DemoEncounter { tick: 0 };
+                demo = DemoEncounter::default();
             }
             if state.paused.load(Ordering::Relaxed) {
                 continue;
@@ -564,10 +638,11 @@ fn start_demo(app: AppHandle) {
                     lock_poisoned = true;
                     continue;
                 };
-                for event in demo.next_events() {
-                    encounter.apply(event);
+                let capture = demo.step(&mut encounter, now_ms());
+                MeterUpdate {
+                    capture: Some(capture),
+                    ..state.update(&encounter)
                 }
-                state.update(&encounter)
             };
             let emitted = app.emit("encounter-update", snapshot);
             // Emit failures repeat every tick, so only the transitions are logged.
@@ -1157,6 +1232,53 @@ mod tests {
             vec![hit(1_000, 100)],
         );
         assert_eq!(without_capture[0].capture, None);
+    }
+
+    #[test]
+    fn demo_shows_every_part_of_a_boss_fight() {
+        let mut encounter = Encounter::new(EncounterOrigin::Demo);
+        let mut demo = DemoEncounter::default();
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..3_000 {
+            let now = 1_000_000 + step * DEMO_TICK_MS;
+            let capture = demo.step(&mut encounter, now);
+            let snapshot = encounter.snapshot(now);
+            let (time_to_kill, enrage) = encounter.outlook(&snapshot, now);
+            let skills = || snapshot.players.iter().flat_map(|player| &player.skills);
+            let checks = [
+                ("time to kill", time_to_kill.is_some()),
+                (
+                    "enrage",
+                    enrage.is_some_and(|enrage| enrage.kills_before_enrage.is_some()),
+                ),
+                (
+                    "settled pace",
+                    snapshot.boss_pace.is_some_and(|pace| pace.settled),
+                ),
+                ("lossy capture", capture.lossy),
+                ("kill", encounter.cleared()),
+                (
+                    "guaranteed crits",
+                    skills().any(|skill| skill.guaranteed_critical_hits > 0),
+                ),
+                (
+                    "uses",
+                    skills().any(|skill| skill.uses > 0 && skill.uses < skill.hits),
+                ),
+                (
+                    "tick",
+                    skills().any(|skill| skill.skill.id == 105 && skill.uses > 0),
+                ),
+            ];
+            seen.extend(
+                checks
+                    .into_iter()
+                    .filter(|(_, shown)| *shown)
+                    .map(|(name, _)| name),
+            );
+        }
+
+        assert_eq!(seen.len(), 8, "only seen: {seen:?}");
     }
 
     #[test]
