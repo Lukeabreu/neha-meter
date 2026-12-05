@@ -26,7 +26,8 @@
   import ClassTooltip from "./tooltips/ClassTooltip.svelte";
 
   interface Props {
-    handleRightClick: () => void;
+    /** Without it the table has no Back button. */
+    handleRightClick?: () => void;
     entity: Entity;
     enc: EncounterState;
   }

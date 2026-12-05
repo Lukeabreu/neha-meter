@@ -1,11 +1,9 @@
 <script lang="ts">
-  import BossBreakdown from "#lib/components/BossBreakdown.svelte";
-  import BossTable from "#lib/components/BossTable.svelte";
-  import Buffs from "#lib/components/Buffs.svelte";
   import DamageMeterPartySplit from "#lib/components/DamageMeterPartySplit.svelte";
-  import DamageTaken from "#lib/components/DamageTaken.svelte";
+  import NehaTab from "#lib/components/NehaTab.svelte";
   import PlayerBreakdown from "#lib/components/PlayerBreakdown.svelte";
   import { addToast } from "#lib/components/Toaster.svelte";
+  import { onMeterTab } from "#lib/api.ts";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { noGameConnectionText, noGameConnectionTitle } from "#lib/neha/capture.ts";
   import { copyListText, type CopyList } from "#lib/neha/copyText.ts";
@@ -15,9 +13,9 @@
   import { formatPlayerName, isNameValid } from "#lib/utils.ts";
   import { copyToClipboard } from "#lib/utils/clipboard.ts";
   import { listCopied, listNotCopied, missingInfo, nothingToCopy } from "#lib/utils/toasts.ts";
+  import { onMount } from "svelte";
 
   import LiveBossInfo from "./LiveBossInfo.svelte";
-  import LiveDetails from "./LiveDetails.svelte";
   import LiveDummyRun from "./LiveDummyRun.svelte";
   import LiveEncounterInfo from "./LiveEncounterInfo.svelte";
   import LiveFooter from "./LiveFooter.svelte";
@@ -40,12 +38,16 @@
     scrollToTop();
   }
 
-  function inspectBoss(name: string) {
-    if (enc.encounter?.entities[name]) {
-      focusedBoss = name;
-      scrollToTop();
-    }
-  }
+  onMount(() => {
+    const unlisten = onMeterTab((next) => {
+      if (next !== MeterTab.DETAILS || settings.app.general.showDetails) {
+        tab = next;
+      }
+    });
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  });
 
   $effect(() => {
     if (misc.raidInProgress) {
@@ -187,18 +189,8 @@
           <PlayerBreakdown entity={player} {enc} {handleRightClick} />
         </table>
       {/if}
-    {:else if tab === MeterTab.PARTY_BUFFS || tab === MeterTab.SELF_BUFFS}
-      <Buffs {tab} {enc} focusedPlayer={player} {inspectPlayer} {handleRightClick} />
-    {:else if tab === MeterTab.TANK}
-      <DamageTaken {enc} />
-    {:else if tab === MeterTab.BOSS}
-      {#if !focusedBoss}
-        <BossTable {enc} {inspectBoss} />
-      {:else}
-        <BossBreakdown {enc} boss={enc.encounter!.entities[focusedBoss]} handleRightClick={() => (focusedBoss = "")} />
-      {/if}
-    {:else if tab === MeterTab.DETAILS && settings.app.general.showDetails}
-      <LiveDetails />
+    {:else if tab !== MeterTab.DETAILS || settings.app.general.showDetails}
+      <NehaTab {tab} {enc} />
     {/if}
   </div>
   {#if !hideChrome}

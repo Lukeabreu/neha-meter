@@ -64,6 +64,81 @@ export interface NehaPlayerSnapshot extends NehaHitOutcomes {
   combat_power?: number | null;
   healing?: number;
   hps?: number;
+  // What the fight did to the player. Fights saved before these were sent lack them all.
+  damage_taken?: number;
+  hits_taken?: number;
+  evaded_hits_taken?: number;
+  parried_hits_taken?: number;
+  /** The part of damage_taken that barriers took; HP lost is the difference. */
+  absorbed_damage?: number;
+  healing_received?: number;
+  taken_skills?: NehaTakenSkill[];
+  shields?: NehaShield[];
+  heal_skills?: NehaHealSkill[];
+  effects?: NehaEffect[];
+}
+
+/** An enemy skill that reached a player; source is the enemy's name, or #actor when unknown. */
+export interface NehaTakenSkill {
+  source: string;
+  skill: NehaSkill;
+  damage: number;
+  hits: number;
+  dot_hits: number;
+  evaded_hits: number;
+  max_hit: number;
+}
+
+/** Same as NehaTakenSkill, for the whole fight; targets counts the players it reached. */
+export interface NehaEnemySkill extends NehaTakenSkill {
+  targets: number;
+}
+
+/** A barrier skill that took shares of hits on a player; its caster is not known. */
+export interface NehaShield {
+  skill: NehaSkill;
+  absorbed: number;
+  hits: number;
+}
+
+export interface NehaHealSkill {
+  skill: NehaSkill;
+  healing: number;
+  hits: number;
+  critical_hits: number;
+  dot_hits: number;
+  max_heal: number;
+}
+
+/** A timed effect on a player or the boss, merged over its stacks. */
+export interface NehaEffect {
+  id: number;
+  name: string;
+  kind: "buff" | "debuff" | null;
+  icon: string | null;
+  /** The caster's name: a player, a summoner, the boss or a monster. */
+  by: string | null;
+  uptime_ms: number;
+  /** Stacks that were on during the fight, not new applications inside it. */
+  applied: number;
+}
+
+export interface NehaDeathHit {
+  before_ms: number;
+  source: string;
+  skill: NehaSkill;
+  damage: number;
+  absorbed: number;
+  over_time: boolean;
+}
+
+/** id is the player's id; at_ms is on the clock of duration_ms; recap holds the last 10 s, oldest first. */
+export interface NehaDeath {
+  id: number;
+  at_ms: number;
+  killer: string | null;
+  skill: NehaSkill | null;
+  recap: NehaDeathHit[];
 }
 
 export interface NehaBossStagger {
@@ -177,6 +252,9 @@ export interface NehaSnapshot {
   dummy_run?: NehaDummyRun | null;
   capture?: NehaCapture | null;
   map?: NehaMap | null;
+  enemy_skills?: NehaEnemySkill[];
+  boss_effects?: NehaEffect[];
+  deaths?: NehaDeath[];
 }
 
 /** A finished fight as the backend stored it; snapshot is the last one of the fight. */

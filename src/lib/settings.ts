@@ -96,6 +96,12 @@ export interface Shortcuts {
   pauseSession: string;
   manualSave: string;
   disableClickthrough: string;
+  tabDps: string;
+  tabParty: string;
+  tabSelf: string;
+  tabTank: string;
+  tabBoss: string;
+  tabDetails: string;
 }
 
 export interface CommonSettings extends DisplayFlags {
@@ -228,7 +234,13 @@ export const defaultSettings: AppSettings = {
     resetSession: "",
     pauseSession: "",
     manualSave: "",
-    disableClickthrough: ""
+    disableClickthrough: "",
+    tabDps: "Ctrl+Shift+1",
+    tabParty: "Ctrl+Shift+2",
+    tabSelf: "Ctrl+Shift+3",
+    tabTank: "Ctrl+Shift+4",
+    tabBoss: "Ctrl+Shift+5",
+    tabDetails: "Ctrl+Shift+6"
   },
   meter: {
     bossInfo: true,

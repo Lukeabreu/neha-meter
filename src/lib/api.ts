@@ -11,6 +11,7 @@ import type {
   EncounterEvent,
   EncountersOverview,
   IdentityEvent,
+  MeterTab,
   PersonalBest,
   RaidProgressionRange,
   RaidProgressionStatistics,
@@ -77,6 +78,12 @@ export const emitClickthrough = (set: boolean): Promise<void> => emit("clickthro
 
 export const onClickthrough = (handler: (set: boolean) => void) =>
   listen<boolean>("clickthrough-changed", (event) => handler(event.payload));
+
+// Tab shortcuts are registered in the logs window too; the meter switches on this event.
+export const emitMeterTab = (tab: MeterTab): Promise<void> => emit("meter-tab", tab);
+
+export const onMeterTab = (handler: (tab: MeterTab) => void) =>
+  listen<MeterTab>("meter-tab", (event) => handler(event.payload));
 
 export const saveSettings = (_settings: AppSettings): Promise<void> => Promise.resolve();
 

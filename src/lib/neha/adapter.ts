@@ -6,6 +6,7 @@ import {
   type SkillStats
 } from "#lib/types.ts";
 import { unknownAion2Class } from "./classes";
+import { fightLedger, playerLedger } from "./ledger";
 import { skillIconFile } from "./skillIcons";
 import type {
   NehaBoss,
@@ -89,6 +90,7 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
 
 function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Entity {
   const entity = emptyEntity(snapshot);
+  const ledger = playerLedger(player);
   return {
     ...entity,
     id: player.player.id,
@@ -106,6 +108,8 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
     damageStats: {
       ...entity.damageStats,
       damageDealt: player.damage,
+      damageTaken: ledger.taken.damage,
+      damageAbsorbed: ledger.taken.absorbed,
       backAttackDamage: player.back_damage,
       frontAttackDamage: player.front_damage,
       critDamage: player.critical_damage,
@@ -121,7 +125,8 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
       stagger: null,
       outcomes: hitOutcomes(player),
       healing: player.healing ?? undefined,
-      hps: player.hps ?? undefined
+      hps: player.hps ?? undefined,
+      ...ledger
     }
   };
 }
@@ -199,6 +204,7 @@ function emptyEntity(snapshot: NehaSnapshot): Entity {
 }
 
 export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
+  const ledger = fightLedger(snapshot);
   const entities = Object.fromEntries(
     snapshot.players.map((player) => [player.player.name, convertPlayer(player, snapshot)])
   );
@@ -212,10 +218,10 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
     encounterDamageStats: {
       totalDamageDealt: snapshot.total_damage,
       topDamageDealt: Math.max(0, ...snapshot.players.map((player) => player.damage)),
-      totalDamageTaken: 0,
-      topDamageTaken: 0,
+      totalDamageTaken: ledger.totalDamageTaken,
+      topDamageTaken: ledger.topDamageTaken,
       dps: snapshot.total_dps,
-      mostDamageTakenEntity: { name: "", damageTaken: 0 },
+      mostDamageTakenEntity: ledger.mostDamageTaken,
       buffs: {},
       debuffs: {},
       totalShielding: 0,
@@ -238,7 +244,10 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
       enrage: snapshot.enrage ?? null,
       capture: snapshot.capture ?? null,
       map: snapshot.map ?? null,
-      dummyRun: snapshot.dummy_run ?? null
+      dummyRun: snapshot.dummy_run ?? null,
+      enemySkills: ledger.enemySkills,
+      bossEffects: ledger.bossEffects,
+      deaths: ledger.deaths
     }
   };
 }

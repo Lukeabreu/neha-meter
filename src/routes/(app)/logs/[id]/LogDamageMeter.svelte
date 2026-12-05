@@ -1,12 +1,9 @@
 <script lang="ts">
   import { chartable, type EChartsOptions } from "#lib/charts.ts";
   import ArcanistCardTable from "#lib/components/ArcanistCardTable.svelte";
-  import BossBreakdown from "#lib/components/BossBreakdown.svelte";
-  import BossTable from "#lib/components/BossTable.svelte";
-  import Buffs from "#lib/components/Buffs.svelte";
   import Card from "#lib/components/Card.svelte";
   import DamageMeterPartySplit from "#lib/components/DamageMeterPartySplit.svelte";
-  import DamageTaken from "#lib/components/DamageTaken.svelte";
+  import NehaTab from "#lib/components/NehaTab.svelte";
   import LogPlayerBreakdown from "#lib/components/PlayerBreakdown.svelte";
   import { EncounterState } from "#lib/encounter.svelte.js";
   import { hasStatSources } from "#lib/rdps-breakdown.ts";
@@ -72,12 +69,6 @@
     scrollToTop();
   }
 
-  function inspectBoss(name: string) {
-    meterState = MeterState.PLAYER;
-    chartType = ChartType.SKILL_LOG;
-    focusedBoss = name;
-    scrollToTop();
-  }
 
   const hasSkillDetails = $derived(
     Object.values(encounter.entities).some((e) =>
@@ -97,10 +88,6 @@
     chartablePlayers.some((entity) =>
       [...entity.damageStats.dpsAverage, ...entity.damageStats.dpsRolling10sAvg].some((value) => value > 0)
     )
-  );
-  let hasBuffs = $derived(
-    Object.keys(encounter.encounterDamageStats.buffs).length > 0 ||
-      Object.keys(encounter.encounterDamageStats.debuffs).length > 0
   );
   let bossHpLogs = $derived(Object.entries(encounter.encounterDamageStats.bossHpLog || {}));
   let legendNames = $derived(getLegendNames(chartablePlayers));
@@ -275,19 +262,14 @@
         class:hidden={screenshot.state}
       >
         {@render logTab(MeterTab.DAMAGE, "Damage")}
-        {#if hasBuffs}
-          {@render logTab(MeterTab.PARTY_BUFFS, "Party Buffs")}
-          {@render logTab(MeterTab.SELF_BUFFS, "Self Buffs")}
-        {/if}
+        {@render logTab(MeterTab.PARTY_BUFFS, "Party")}
+        {@render logTab(MeterTab.SELF_BUFFS, "Self")}
         {#if encounter.encounterDamageStats.totalShielding > 0}
           {@render logTab(MeterTab.SHIELDS, "Shields")}
         {/if}
-        {#if encounter.encounterDamageStats.totalDamageTaken > 0}
-          {@render logTab(MeterTab.TANK, "Tanked")}
-        {/if}
-        {#if enc.bosses.length > 0}
-          {@render logTab(MeterTab.BOSS, "Bosses")}
-        {/if}
+        {@render logTab(MeterTab.TANK, "Tank")}
+        {@render logTab(MeterTab.BOSS, "Boss")}
+        {@render logTab(MeterTab.DETAILS, "Details")}
         <LogQuickControls bind:encounter {screenshotDiv} />
         <LogQuickSettings />
       </div>
@@ -312,18 +294,10 @@
               </table>
             {/if}
           {/if}
-        {:else if tab === MeterTab.PARTY_BUFFS || tab === MeterTab.SELF_BUFFS}
-          <Buffs {tab} {enc} focusedPlayer={player} {inspectPlayer} {handleRightClick} />
-        {:else if tab === MeterTab.TANK}
-          <DamageTaken {enc} />
         {:else if tab === MeterTab.SHIELDS}
           <LogShields {enc} />
-        {:else if tab === MeterTab.BOSS}
-          {#if !focusedBoss}
-            <BossTable {enc} {inspectBoss} />
-          {:else}
-            <BossBreakdown {enc} boss={encounter.entities[focusedBoss]} handleRightClick={() => (focusedBoss = "")} />
-          {/if}
+        {:else}
+          <NehaTab {tab} {enc} />
         {/if}
       </div>
     </div>
