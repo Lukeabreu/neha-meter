@@ -959,9 +959,9 @@ fn apply_message(
             }
             None => {}
         },
-        // The map table is not in the catalog yet: only the id goes out.
         combat::FeedMessage::Map { id, .. } => {
-            encounter.change_map(id, None);
+            let name = neha_catalog::map(id).map(|map| map.name.to_owned());
+            encounter.change_map(id, name);
             seen.changed = true;
         }
         combat::FeedMessage::Death { timestamp_ms, id } => {
@@ -1656,7 +1656,7 @@ mod tests {
         let json = serde_json::to_value(updates.last().unwrap()).unwrap();
         assert_eq!(
             json["map"],
-            serde_json::json!({ "id": 600_013, "name": null })
+            serde_json::json!({ "id": 600_013, "name": "Urugugu Canyon" })
         );
         assert_eq!(
             json["boss"]["stagger"],
