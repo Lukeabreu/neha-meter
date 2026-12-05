@@ -9,8 +9,15 @@
   let flows = $state<Row[]>([]);
 
   const isRow = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
-  const cell = (value: unknown) =>
-    typeof value === "number" ? value.toLocaleString() : isRow(value) ? JSON.stringify(value) : String(value ?? "");
+  // Capture timestamps are clock readings, not quantities, so they stay ungrouped.
+  const cell = (value: unknown, key = "") =>
+    typeof value === "number"
+      ? key.endsWith("_ms")
+        ? String(value)
+        : value.toLocaleString()
+      : isRow(value)
+        ? JSON.stringify(value)
+        : String(value ?? "");
 
   // Flows nest their counters (reassembly, framing); one column per leaf keeps the table flat.
   const flatten = (row: Row, prefix = ""): Row =>
@@ -53,7 +60,7 @@
         {#each Object.entries(totals) as [key, value]}
           <div class="flex gap-1">
             <span class="text-neutral-400">{key}</span>
-            <span>{cell(value)}</span>
+            <span>{cell(value, key)}</span>
           </div>
         {/each}
       </div>
@@ -72,7 +79,7 @@
             {#each flows as flow}
               <tr class="odd:bg-neutral-800/40">
                 {#each columns as column}
-                  <td class="px-2 py-1">{cell(flow[column])}</td>
+                  <td class="px-2 py-1">{cell(flow[column], column)}</td>
                 {/each}
               </tr>
             {/each}
