@@ -63,9 +63,6 @@ export const openMostRecentEncounter = async (): Promise<void> => {
 export const checkStartOnBoot = (): Promise<boolean> =>
   nehaFeatures.startOnBoot ? invoke("check_start_on_boot") : Promise.resolve(false);
 
-export const checkLoaRunning = (): Promise<boolean> =>
-  nehaFeatures.appUpdate ? invoke("check_loa_running") : Promise.resolve(false);
-
 // Resolves to the new state of the favorite.
 export const toggleEncounterFavorite = (id: number): Promise<boolean> =>
   nehaFeatures.savedFights ? invoke("toggle_encounter_favorite", { id }) : Promise.resolve(false);
@@ -99,20 +96,8 @@ export const setAlwaysOnTop = (enabled: boolean): Promise<void> => {
 
 export const writeLog = (_message: string): Promise<void> => Promise.resolve();
 
-export const checkBetaUpdate = (): Promise<{ version: string; body?: string } | null> =>
-  nehaFeatures.appUpdate ? invoke("check_beta_update") : Promise.resolve(null);
-
-export const installBetaUpdate = (): Promise<void> =>
-  nehaFeatures.appUpdate ? invoke("install_beta_update") : Promise.resolve();
-
-export const installStableUpdate = (): Promise<void> =>
-  nehaFeatures.appUpdate ? invoke("install_stable_update") : Promise.resolve();
-
 export const optimizeDatabase = (): Promise<void> =>
   nehaFeatures.savedFights ? invoke("optimize_database") : Promise.resolve();
-
-export const checkNinevehRunning = (): Promise<boolean> =>
-  nehaFeatures.appUpdate ? invoke("check_nineveh_running") : Promise.resolve(false);
 
 export const stopNineveh = (): Promise<void> =>
   nehaFeatures.captureDriver ? invoke("stop_nineveh") : Promise.resolve();
