@@ -1,7 +1,7 @@
 import { bossHpMap } from "#lib/constants/encounters.ts";
 import { BossHpLog, type DamageStats, type Entity, EntityType, type IdentityLogType, type IdentityLogTypeValue } from "#lib/types.ts";
 import { writeImage } from "@tauri-apps/plugin-clipboard-manager";
-import { error as logError } from "@tauri-apps/plugin-log";
+import { error as logError, info as logInfo } from "@tauri-apps/plugin-log";
 import { check as checkUpdate, type Update } from "@tauri-apps/plugin-updater";
 import { snapdom } from "@zumer/snapdom";
 import { tick } from "svelte";
@@ -83,8 +83,10 @@ export async function checkForUpdate(): Promise<UpdateCheck<Update>["status"]> {
       void current?.close();
     }
     updateInfo.available = true;
+    void logInfo(`update check: ${result.update.version} is available`);
   } else if (result.status === "none") {
     updateInfo.available = false;
+    void logInfo("update check: no update");
   } else {
     void logError(`update check failed: ${result.error}`);
   }
