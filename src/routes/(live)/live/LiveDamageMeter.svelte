@@ -30,7 +30,6 @@
       return enc.encounter.entities[playerName];
     }
   });
-  let focusedBoss = $state("");
 
   function inspectPlayer(name: string) {
     meterState = MeterState.PLAYER;
@@ -78,7 +77,6 @@
     meterState = MeterState.PARTY;
     enc.reset();
     playerName = "";
-    focusedBoss = "";
     misc.missingInfo = false;
   }
 
@@ -89,7 +87,6 @@
     if (meterState === MeterState.PLAYER) {
       meterState = MeterState.PARTY;
       playerName = "";
-      focusedBoss = "";
       scrollToTop();
     }
   }
@@ -112,10 +109,14 @@
       const rows = enc.playerDamageTakenSorted.map((p) => ({ name: rowName(p), amount: p.damageStats.damageTaken }));
       return { tab: "Damage Taken", unit: "DTPS", rows };
     }
+    if (tab === MeterTab.PARTY_BUFFS) {
+      const rows = enc.players.map((p) => ({ name: rowName(p), amount: p.neha?.healing ?? 0 }));
+      return { tab: "Healing", unit: "HPS", rows: rows.sort((a, b) => b.amount - a.amount) };
+    }
     if (tab === MeterTab.BOSS) {
-      const boss = focusedBoss ? enc.encounter.entities[focusedBoss] : undefined;
-      if (boss) return { tab: "Boss Skills", subject: boss.name, unit: "", rows: skillRows(boss) };
-      return { tab: "Bosses", unit: "DPS", rows: enc.bosses.map((b) => ({ name: b.name, amount: b.damageStats.damageDealt })) };
+      const skills = enc.encounter.neha?.enemySkills ?? [];
+      const rows = skills.map((s) => ({ name: `${s.skill.name} · ${s.source}`, amount: s.damage }));
+      return { tab: "Enemy Skills", unit: "", rows };
     }
     return undefined;
   }
