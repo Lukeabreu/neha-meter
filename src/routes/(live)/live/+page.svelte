@@ -218,7 +218,7 @@
           if (!enc.encounter) {
             appWindow.hide();
           }
-        }, settings.app.general.autoHideDelay);
+        }, settings.app.general.autoHideDelay * 1000);
       }
     }
     return () => {

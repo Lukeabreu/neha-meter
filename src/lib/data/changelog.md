@@ -1,5 +1,26 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.6
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### NEW
+
+- settings, Meter: Pin Me to Top lists your own row first, Dim Dead Players fades the row of a player who is dead, Full Numbers shows damage and DPS as 141,645 instead of 141.6k, Max Rows limits how many players the meter lists (your own row always stays), and Meter Opacity sets how see-through the meter is; each applies to the live and the mini meter as soon as you change it
+- a new meter starts with the columns most AION 2 meters show: DPS and the damage share, with crit, perfect and front or back attack columns off until you turn them on; the skill breakdown now shows average damage, multi-hit and DoT by default. Settings you already changed stay as they are
+
+#### BUG FIXES
+
+- the settings page no longer offers options that could do nothing in AION 2: nDMG, rDMG, nDPS, rDPS, uDMG, uDPS, Contribution %, rCon%, Incapacitated Time, Counters, Skill Interrupts, the adjusted crit rate, the party splits, the buff options and the Buffs tab, the boss HP bar count, Start with Windows, Hide Logo in Screenshot, Auto Port Selection, Experimental Features, background blur, Hide Meter on Launch and Hide Logs on Launch; they come back when the meter has the data or the command behind them
+- Auto Show/Hide waited the Hide Delay in milliseconds instead of seconds in the live meter, so it hid the meter at once
+- turning Always on Top off now lasts after a restart
+- the mini meter's Boss HP option is named for what it does: show the boss's name and health
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.5
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">

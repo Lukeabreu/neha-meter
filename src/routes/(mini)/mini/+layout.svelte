@@ -27,6 +27,7 @@
   class="flex h-screen w-full flex-col gap-2 overflow-hidden select-none {settings.app.general.miniEdit
     ? 'rounded border-2 border-red-500 '
     : ''}"
+  style="opacity: {settings.app.meter.opacity}"
 >
   <OledCare active={settings.app.general.miniEdit}>
     {@render children?.()}

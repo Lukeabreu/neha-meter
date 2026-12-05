@@ -21,6 +21,12 @@ import { hyperAwakeningIds } from "./utils/buffs";
 
 export const IDENTITY_BRAND_SKILL_ID = -210230;
 
+/** A live number as the meter prints it: abbreviated, or whole when full numbers are on. */
+function liveSplit(live: boolean, n: number): [number | string, string] {
+  if (live && settings.app.meter.fullNumbers) return [Math.round(n).toLocaleString(), ""];
+  return abbreviateNumberSplit(n);
+}
+
 function getContributionScopeMembers(encounter: EncounterState, playerName: string): Entity[] {
   const parties = encounter.parties;
   if (parties.length > 0) {
@@ -97,14 +103,14 @@ export class EntityState {
 
   dpsString = $derived.by(() => {
     if (this.encounter.duration > 0 || !this.encounter.live) {
-      return abbreviateNumberSplit(this.easedDps ? this.easedDps.current : this.dps);
+      return liveSplit(this.encounter.live, this.easedDps ? this.easedDps.current : this.dps);
     } else {
-      return abbreviateNumberSplit(0);
+      return liveSplit(this.encounter.live, 0);
     }
   });
 
   damageDealt = $derived(this.entity.damageStats.damageDealt);
-  damageDealtString = $derived(abbreviateNumberSplit(this.damageDealt));
+  damageDealtString = $derived(liveSplit(this.encounter.live, this.damageDealt));
   baseDamage = $derived(getBaseDamage(this.entity.damageStats));
   ndmgString = $derived(abbreviateNumberSplit(this.baseDamage));
   rdamage = $derived(getRDamage(this.entity.damageStats));

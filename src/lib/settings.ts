@@ -121,6 +121,13 @@ export interface MeterSettings extends CommonSettings {
   personalBest: boolean;
   showClassColors: boolean;
   pinSelfParty: boolean;
+  pinSelf: boolean;
+  dimDead: boolean;
+  fullNumbers: boolean;
+  /** Rows the live meter lists; 0 lists everyone. */
+  maxRows: number;
+  /** Opacity of the live and mini meter windows, 0.2 to 1. */
+  opacity: number;
   breakdown: MeterBreakdown;
 }
 
@@ -228,15 +235,20 @@ export const defaultSettings: AppSettings = {
     damagePercent: true,
     deathTime: true,
     incapacitatedTime: false,
-    critRate: true,
+    critRate: false,
     critDmg: false,
-    frontAtk: true,
-    backAtk: true,
+    frontAtk: false,
+    backAtk: false,
     counters: false,
     skillInterrupts: false,
     pinSelfParty: false,
+    pinSelf: false,
+    dimDead: true,
+    fullNumbers: false,
+    maxRows: 0,
+    opacity: 1,
     positionalDmgPercent: true,
-    perfectRate: true,
+    perfectRate: false,
     doubleRate: false,
     supportContrib: false,
     rdpsContrib: false,
@@ -257,7 +269,7 @@ export const defaultSettings: AppSettings = {
       critDmg: false,
       frontAtk: true,
       backAtk: true,
-      avgDamage: false,
+      avgDamage: true,
       maxDamage: true,
       casts: true,
       interrupts: false,
@@ -268,9 +280,9 @@ export const defaultSettings: AppSettings = {
       perfectRate: true,
       doubleRate: true,
       parriedRate: true,
-      multiRate: false,
+      multiRate: true,
       extraHits: false,
-      dot: false,
+      dot: true,
       supportContrib: false,
       rdpsContrib: false
     }
@@ -337,9 +349,9 @@ export const defaultSettings: AppSettings = {
       perfectRate: true,
       doubleRate: true,
       parriedRate: true,
-      multiRate: false,
+      multiRate: true,
       extraHits: false,
-      dot: false,
+      dot: true,
       supportContrib: false,
       rdpsContrib: false
     }
