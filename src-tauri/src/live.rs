@@ -684,7 +684,7 @@ mod tests {
                     received.extend(hits.into_iter().filter_map(|hit| hit.event));
                 }
                 FeedMessage::LocalPlayer(name) => local_player = Some(name),
-                FeedMessage::BossHealth { .. } => {}
+                FeedMessage::BossHealth { .. } | FeedMessage::HealsLeftOut(_) => {}
             }
         }
         assert_eq!(local_player.as_deref(), Some("Neha"));

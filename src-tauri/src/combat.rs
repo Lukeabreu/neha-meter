@@ -30,7 +30,13 @@ struct Actor {
 pub enum FeedMessage {
     LocalPlayer(String),
     Hits(Vec<Hit>),
-    BossHealth { timestamp_ms: u64, id: u64, hp: u64 },
+    BossHealth {
+        timestamp_ms: u64,
+        id: u64,
+        hp: u64,
+    },
+    /// What counted players gave to players since the last message: heals, never damage.
+    HealsLeftOut(u64),
 }
 
 type Class = (u32, &'static str);
@@ -45,6 +51,7 @@ pub struct CombatFeed {
     // characters of the same name apart.
     party: HashSet<String>,
     bosses: HashMap<u32, Boss>,
+    healed: u64,
     show_others: Arc<AtomicBool>,
     sink: Option<mpsc::Sender<FeedMessage>>,
 }
@@ -57,6 +64,7 @@ impl CombatFeed {
             local: None,
             party: HashSet::new(),
             bosses: HashMap::new(),
+            healed: 0,
             show_others,
             sink: Some(sink),
         }
@@ -77,7 +85,7 @@ impl CombatFeed {
                 CombatRecord::Damage(damage) => {
                     let hit = self.hit(timestamp_ms, &damage);
                     log::debug!(
-                        "combat: damage actor={} target={} skill={} raw_skill={} damage={} crit={} side={:?} dot={} extra_hits={} extra_hit_damage={} counted={} boss={}",
+                        "combat: damage actor={} target={} skill={} raw_skill={} damage={} crit={} side={:?} dot={} extra_hits={} extra_hit_damage={} cast={:?} actor_heal={} on_player={} counted={} boss={}",
                         damage.actor_id,
                         damage.target_id,
                         damage.skill_id,
@@ -88,6 +96,9 @@ impl CombatFeed {
                         damage.over_time,
                         damage.extra_hits,
                         damage.extra_hit_damage,
+                        damage.cast_id,
+                        damage.actor_heal,
+                        self.is_player(damage.target_id),
                         hit.as_ref().is_some_and(|hit| hit.event.is_some()),
                         hit.as_ref().is_some_and(|hit| hit.boss.is_some())
                     );
@@ -118,6 +129,10 @@ impl CombatFeed {
     fn flush(&mut self, hits: &mut Vec<Hit>) {
         if !hits.is_empty() {
             self.send(FeedMessage::Hits(std::mem::take(hits)));
+        }
+        if self.healed > 0 {
+            let healed = std::mem::take(&mut self.healed);
+            self.send(FeedMessage::HealsLeftOut(healed));
         }
     }
 
@@ -222,6 +237,16 @@ impl CombatFeed {
     }
 
     fn hit(&mut self, timestamp_ms: u64, damage: &DamageRecord) -> Option<Hit> {
+        // The wire does not tell a heal from a hit: what lands on a player is a heal, or
+        // the share of a monster's hit that a barrier took.
+        if self.is_player(damage.target_id) {
+            if self.is_player(damage.actor_id)
+                && self.counts(damage.actor_id, self.actors.get(&damage.actor_id))
+            {
+                self.healed += u64::from(damage.damage);
+            }
+            return None;
+        }
         let boss = self
             .bosses
             .get(&damage.target_id)
@@ -235,6 +260,12 @@ impl CombatFeed {
             boss,
             event,
         })
+    }
+
+    // Not the skill line: a tick of a barrier names the monster whose hit it took as
+    // the actor of the caster's skill.
+    fn is_player(&self, actor_id: u32) -> bool {
+        self.local == Some(actor_id) || self.actors.contains_key(&actor_id)
     }
 
     fn counts(&self, actor_id: u32, actor: Option<&Actor>) -> bool {
@@ -253,11 +284,6 @@ impl CombatFeed {
     ) -> Option<CombatEvent> {
         let actor = self.actors.get(&damage.actor_id);
         if !self.counts(damage.actor_id, actor) {
-            return None;
-        }
-        // An unnamed actor hitting a known player is a monster. Against any other
-        // target it may be a player whose identity frame has not arrived yet.
-        if actor.is_none() && self.actors.contains_key(&damage.target_id) {
             return None;
         }
         if let Some(class) = class_of_skill(damage.raw_skill_id) {
@@ -470,7 +496,7 @@ mod tests {
         fn next_hits(&self) -> Option<Vec<Hit>> {
             self.0.try_iter().find_map(|message| match message {
                 FeedMessage::Hits(hits) => Some(hits),
-                FeedMessage::LocalPlayer(_) | FeedMessage::BossHealth { .. } => None,
+                _ => None,
             })
         }
 
@@ -627,6 +653,48 @@ mod tests {
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].source.id, 778);
         assert_eq!(batch[0].source.name, "#778");
+    }
+
+    #[test]
+    fn heal_on_a_player_adds_nothing_and_is_reported_apart() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        let (_, CombatRecord::Damage(heal)) = hit(12, 301, 302, 700) else {
+            unreachable!()
+        };
+        feed.apply([
+            roster(&["Neha", "Kael", "Mira"]),
+            hit(10, 301, 300, 4_000),
+            hit(11, 302, 302, 1_500),
+            (
+                12,
+                CombatRecord::Damage(DamageRecord {
+                    over_time: true,
+                    ..heal
+                }),
+            ),
+            hit(13, 777, 300, 900),
+            // A barrier tick names the monster it held off with the caster's skill.
+            skill_hit(5_076, 18_010_000),
+            hit(14, 300, 5_076, 100),
+        ]);
+
+        let messages: Vec<FeedMessage> = events
+            .0
+            .try_iter()
+            .filter(|message| !matches!(message, FeedMessage::LocalPlayer(_)))
+            .collect();
+        let [FeedMessage::Hits(hits), FeedMessage::HealsLeftOut(healed)] = messages.as_slice()
+        else {
+            panic!("unexpected messages: {messages:?}");
+        };
+        let counted: Vec<(u64, u64)> = hits
+            .iter()
+            .filter_map(|hit| hit.event.as_ref())
+            .map(|event| (event.source.id, event.target_id))
+            .collect();
+        assert_eq!(counted, [(300, 5_076)]);
+        assert_eq!(*healed, 4_000 + 1_500 + 700);
     }
 
     #[test]

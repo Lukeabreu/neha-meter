@@ -62,6 +62,7 @@ pub struct Encounter {
     ended: bool,
     boss: Option<Boss>,
     cleared_at_ms: Option<u64>,
+    heals_left_out: u64,
 }
 
 impl Encounter {
@@ -77,6 +78,7 @@ impl Encounter {
             ended: false,
             boss: None,
             cleared_at_ms: None,
+            heals_left_out: 0,
         }
     }
 
@@ -125,6 +127,11 @@ impl Encounter {
         self.meter.apply(event);
     }
 
+    /// Notes heals that were kept off the meter, so a recording can be checked against it.
+    pub fn leave_out_heals(&mut self, healed: u64) {
+        self.heals_left_out += healed;
+    }
+
     /// Moves the bar of the boss being fought; at zero the fight is won. Returns false
     /// when the health is not this fight's.
     pub fn health(&mut self, id: u64, hp: u64, timestamp_ms: u64) -> bool {
@@ -140,12 +147,13 @@ impl Encounter {
         }
         let snapshot = self.meter.snapshot(0);
         log::info!(
-            "encounter: boss killed: {} actor={} damage={} duration_ms={} players={}",
+            "encounter: boss killed: {} actor={} damage={} duration_ms={} players={} heals_left_out={}",
             boss.name,
             boss.id,
             snapshot.total_damage,
             snapshot.duration_ms,
-            snapshot.players.len()
+            snapshot.players.len(),
+            self.heals_left_out
         );
         if self.has_hits() {
             self.ended = true;
@@ -171,6 +179,7 @@ impl Encounter {
         self.ended = false;
         self.boss = None;
         self.cleared_at_ms = None;
+        self.heals_left_out = 0;
     }
 
     pub fn ended(&self) -> bool {
@@ -205,11 +214,12 @@ impl Encounter {
         let counted = self.has_hits();
         match &self.boss {
             Some(boss) if counted => log::info!(
-                "encounter: boss try: {} actor={} hp={}/{} after {window:?} without a hit",
+                "encounter: boss try: {} actor={} hp={}/{} after {window:?} without a hit, heals_left_out={}",
                 boss.name,
                 boss.id,
                 boss.hp,
-                boss.max_hp
+                boss.max_hp,
+                self.heals_left_out
             ),
             Some(boss) => log::info!(
                 "encounter: boss fight dropped, nobody counted hit {} actor={}",
@@ -217,7 +227,10 @@ impl Encounter {
                 boss.id
             ),
             None if counted => {
-                log::info!("encounter: ended after {window:?} without a hit");
+                log::info!(
+                    "encounter: ended after {window:?} without a hit, heals_left_out={}",
+                    self.heals_left_out
+                );
             }
             None => {}
         }

@@ -654,6 +654,7 @@ fn run_feed(
                         id,
                         hp,
                     } => changed |= encounter.health(id, hp, timestamp_ms),
+                    combat::FeedMessage::HealsLeftOut(healed) => encounter.leave_out_heals(healed),
                     combat::FeedMessage::LocalPlayer(name) => {
                         if let Ok(mut local_player) = state.local_player.lock() {
                             *local_player = Some(name);
