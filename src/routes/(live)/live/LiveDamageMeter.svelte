@@ -1,21 +1,21 @@
 <script lang="ts">
-  import BossBreakdown from "#lib/components/BossBreakdown.svelte";
-  import BossTable from "#lib/components/BossTable.svelte";
-  import Buffs from "#lib/components/Buffs.svelte";
   import DamageMeterPartySplit from "#lib/components/DamageMeterPartySplit.svelte";
-  import DamageTaken from "#lib/components/DamageTaken.svelte";
+  import NehaTab from "#lib/components/NehaTab.svelte";
   import PlayerBreakdown from "#lib/components/PlayerBreakdown.svelte";
   import { addToast } from "#lib/components/Toaster.svelte";
+  import { onMeterTab } from "#lib/api.ts";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { noGameConnectionText, noGameConnectionTitle } from "#lib/neha/capture.ts";
+  import { copyListText, type CopyList } from "#lib/neha/copyText.ts";
   import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
   import { misc, screenshot, settings } from "#lib/stores.svelte.js";
-  import { MeterState, MeterTab } from "#lib/types.ts";
-  import { isNameValid } from "#lib/utils.ts";
-  import { missingInfo } from "#lib/utils/toasts.ts";
+  import { MeterState, MeterTab, type Entity } from "#lib/types.ts";
+  import { formatPlayerName, isNameValid } from "#lib/utils.ts";
+  import { copyToClipboard } from "#lib/utils/clipboard.ts";
+  import { listCopied, listNotCopied, missingInfo, nothingToCopy } from "#lib/utils/toasts.ts";
+  import { onMount } from "svelte";
 
   import LiveBossInfo from "./LiveBossInfo.svelte";
-  import LiveDetails from "./LiveDetails.svelte";
   import LiveDummyRun from "./LiveDummyRun.svelte";
   import LiveEncounterInfo from "./LiveEncounterInfo.svelte";
   import LiveFooter from "./LiveFooter.svelte";
@@ -30,7 +30,6 @@
       return enc.encounter.entities[playerName];
     }
   });
-  let focusedBoss = $state("");
 
   function inspectPlayer(name: string) {
     meterState = MeterState.PLAYER;
@@ -38,12 +37,16 @@
     scrollToTop();
   }
 
-  function inspectBoss(name: string) {
-    if (enc.encounter?.entities[name]) {
-      focusedBoss = name;
-      scrollToTop();
-    }
-  }
+  onMount(() => {
+    const unlisten = onMeterTab((next) => {
+      if (next !== MeterTab.DETAILS || settings.app.general.showDetails) {
+        tab = next;
+      }
+    });
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  });
 
   $effect(() => {
     if (misc.raidInProgress) {
@@ -74,7 +77,6 @@
     meterState = MeterState.PARTY;
     enc.reset();
     playerName = "";
-    focusedBoss = "";
     misc.missingInfo = false;
   }
 
@@ -85,22 +87,78 @@
     if (meterState === MeterState.PLAYER) {
       meterState = MeterState.PARTY;
       playerName = "";
-      focusedBoss = "";
       scrollToTop();
     }
   }
+  const rowName = (entity: Entity) => formatPlayerName(entity).replace(/^💀 /, "") || entity.class;
+  const skillRows = (entity: Entity) =>
+    Object.values(entity.skills)
+      .map((skill) => ({ name: skill.name, amount: skill.totalDamage }))
+      .sort((a, b) => b.amount - a.amount);
+
+  function shownList(): Omit<CopyList, "durationMs" | "fight"> | undefined {
+    if (!enc.encounter) return undefined;
+    if (tab === MeterTab.DAMAGE) {
+      if (meterState === MeterState.PLAYER && player) {
+        return { tab: "Skills", subject: rowName(player), unit: "", rows: skillRows(player) };
+      }
+      const rows = enc.players.map((p) => ({ name: rowName(p), amount: p.damageStats.damageDealt }));
+      return { tab: "DPS", unit: "DPS", rows };
+    }
+    if (tab === MeterTab.TANK) {
+      const rows = enc.playerDamageTakenSorted.map((p) => ({ name: rowName(p), amount: p.damageStats.damageTaken }));
+      return { tab: "Damage Taken", unit: "DTPS", rows };
+    }
+    if (tab === MeterTab.PARTY_BUFFS) {
+      const rows = enc.players.map((p) => ({ name: rowName(p), amount: p.neha?.healing ?? 0 }));
+      return { tab: "Healing", unit: "HPS", rows: rows.sort((a, b) => b.amount - a.amount) };
+    }
+    if (tab === MeterTab.BOSS) {
+      const skills = enc.encounter.neha?.enemySkills ?? [];
+      const rows = skills.map((s) => ({ name: `${s.skill.name} · ${s.source}`, amount: s.damage }));
+      return { tab: "Enemy Skills", unit: "", rows };
+    }
+    return undefined;
+  }
+
+  async function copyShownList() {
+    const list = shownList();
+    const fight = enc.encounter?.currentBossName || enc.mapName;
+    const text = list ? copyListText({ ...list, fight, durationMs: enc.duration }) : "";
+    if (!text) {
+      addToast(nothingToCopy);
+      return;
+    }
+    addToast((await copyToClipboard(text)) ? listCopied : listNotCopied);
+  }
+
   function scrollToTop() {
     window.scrollTo(0, 0);
   }
   let screenshotDiv: HTMLDivElement | undefined = $state();
 
-  let showBoss = $derived(Boolean(enc.encounter?.currentBoss) && settings.app.meter.bossInfo);
+  let hovering = $state(false);
+  // Hover brings the header back, so its menu stays reachable.
+  let hideChrome = $derived(
+    !hovering &&
+      !screenshot.state &&
+      (settings.app.meter.minimal || (settings.app.meter.focusMode && misc.raidInProgress))
+  );
+  let showBoss = $derived(Boolean(enc.encounter?.currentBoss) && settings.app.meter.bossInfo && !hideChrome);
   let showDummyRun = $derived(enc.dummyRun !== undefined || misc.dummyPanel);
 </script>
 
-<div class="h-full" bind:this={screenshotDiv}>
-  <LiveEncounterInfo {enc} {screenshotDiv} />
-  {#if enc.encounter?.currentBoss && settings.app.meter.bossInfo}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="h-full"
+  bind:this={screenshotDiv}
+  onmouseenter={() => (hovering = true)}
+  onmouseleave={() => (hovering = false)}
+>
+  {#if !hideChrome}
+    <LiveEncounterInfo {enc} {screenshotDiv} copyList={copyShownList} />
+  {/if}
+  {#if showBoss && enc.encounter?.currentBoss}
     <LiveBossInfo
       boss={enc.encounter.currentBoss}
       stagger={enc.bossStagger}
@@ -114,7 +172,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="{screenshot.state ? 'overflow-visible' : 'overflow-scroll'} select-none"
-    style="height: calc(100% - 1.5rem - 1.75rem{showBoss ? ' - 1.75rem' : ''}{showDummyRun ? ' - 3.25rem' : ''});"
+    style="height: {hideChrome ? (showDummyRun ? 'calc(100% - 3.25rem)' : '100%') : `calc(100% - 1.5rem - 1.75rem${showBoss ? ' - 1.75rem' : ''}${showDummyRun ? ' - 3.25rem' : ''})`};"
     oncontextmenu={handleRightClick}
   >
     {#if gameFlow.missing && !screenshot.state}
@@ -132,19 +190,11 @@
           <PlayerBreakdown entity={player} {enc} {handleRightClick} />
         </table>
       {/if}
-    {:else if tab === MeterTab.PARTY_BUFFS || tab === MeterTab.SELF_BUFFS}
-      <Buffs {tab} {enc} focusedPlayer={player} {inspectPlayer} {handleRightClick} />
-    {:else if tab === MeterTab.TANK}
-      <DamageTaken {enc} />
-    {:else if tab === MeterTab.BOSS}
-      {#if !focusedBoss}
-        <BossTable {enc} {inspectBoss} />
-      {:else}
-        <BossBreakdown {enc} boss={enc.encounter!.entities[focusedBoss]} handleRightClick={() => (focusedBoss = "")} />
-      {/if}
-    {:else if tab === MeterTab.DETAILS && settings.app.general.showDetails}
-      <LiveDetails />
+    {:else if tab !== MeterTab.DETAILS || settings.app.general.showDetails}
+      <NehaTab {tab} {enc} />
     {/if}
   </div>
-  <LiveFooter bind:tab />
+  {#if !hideChrome}
+    <LiveFooter bind:tab />
+  {/if}
 </div>

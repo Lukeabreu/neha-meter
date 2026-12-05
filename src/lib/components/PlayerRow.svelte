@@ -8,6 +8,7 @@
   import { EntityType, type Entity } from "#lib/types.ts";
   import { nehaFeatures } from "#lib/neha/features.ts";
   import { isHealOnly } from "#lib/neha/healer.ts";
+  import { rowHeight } from "#lib/neha/looks.ts";
   import { getClassIcon, isNameValid, LOA_BIBLE_URL } from "#lib/utils.ts";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { tick } from "svelte";
@@ -51,6 +52,7 @@
   const healerColumns = new Set(["Dead", "Deaths", "GRAB", "INCAP", "HPS"]);
   let healOnly = $derived(isHealOnly(entity));
 
+  let rank = $derived(enc.players.indexOf(entity) + 1);
   let alpha = $derived(enc.live && !settings.app.meter.showClassColors ? 0 : 0.6);
 </script>
 
@@ -69,7 +71,7 @@
     </QuickTooltip>
   {:else if entity.entityType === EntityType.NPC_BONUS}
     <QuickTooltip tooltip="NPC encounter bonuses">
-      <img class="table-cell size-5" src="/images/icons/boss.png" alt="NPC encounter bonuses" />
+      <img class="table-cell size-5" src="/images/icons/app.png" alt="NPC encounter bonuses" />
     </QuickTooltip>
   {:else}
     <ClassTooltip {entity} />
@@ -79,6 +81,9 @@
 <td colspan="2" onmouseenter={() => (hovering = true)} onmouseleave={() => (hovering = false)}>
   <div class="flex items-center justify-between gap-1.5">
     <div class="flex min-w-0 items-center gap-1">
+      {#if enc.live && settings.app.meter.rankNumbers && rank > 0}
+        <span class="shrink-0 text-neutral-400">{rank}</span>
+      {/if}
       <div class="truncate">
         {#if [EntityType.DARK_GRENADE, EntityType.NPC_BONUS, EntityType.ATROPINE].includes(entity.entityType)}
           {entityState.name}
@@ -137,6 +142,7 @@
 
 <td
   class="absolute left-0 -z-10 h-7 px-2 py-1"
+  style:height={enc.live ? rowHeight(settings.app.meter.barHeight) : undefined}
   class:shadow-md={shadow}
   class:hidden={healOnly}
   style="background-color: rgb(from {entityState.color} r g b / {alpha}); width: {tweenedValue.current}%"

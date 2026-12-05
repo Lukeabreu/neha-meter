@@ -2,11 +2,22 @@ import type {
   NehaBossPace,
   NehaBossStagger,
   NehaCapture,
+  NehaControl,
+  NehaDeath,
   NehaDummyRun,
+  NehaEffect,
+  NehaEnemySkill,
+  NehaHealSkill,
   NehaEnrage,
   NehaHitOutcomes,
+  NehaInterrupt,
+  NehaLocalCast,
   NehaMap,
-  NehaSnapshot
+  NehaRdpsRow,
+  NehaShield,
+  NehaShieldGiven,
+  NehaSnapshot,
+  NehaTakenSkill
 } from "./neha/types";
 
 // Fields the Aion 2 backend sends that have no slot in the upstream shapes. All optional:
@@ -23,6 +34,37 @@ export interface NehaEncounterExtras {
   dummyRun?: NehaDummyRun | null;
   /** On a saved fight without a kill: the health the boss had left, 0 to 100. */
   bossHpPct?: number | null;
+  enemySkills?: NehaEnemySkill[];
+  bossEffects?: NehaEffect[];
+  deaths?: NehaDeath[];
+  interrupts?: NehaInterrupt[];
+  localCasts?: NehaLocalCast[];
+}
+
+/**
+ * Damage moved between players by their effects. unvaluedDamage is this player's damage dealt under
+ * others' effects of no confirmed value; unvaluedGiven is others' damage dealt under this player's.
+ * Neither is credited, so the numbers built on given and received rest partly on them.
+ */
+export interface NehaRdps {
+  given: number;
+  received: number;
+  unvaluedDamage: number;
+  unvaluedGiven: number;
+  givenRows: NehaRdpsRow[];
+  receivedRows: NehaRdpsRow[];
+  unvaluedRows: NehaRdpsRow[];
+}
+
+/** What enemies did to a player; damage includes the share barriers took (absorbed). */
+export interface NehaTaken {
+  damage: number;
+  hits: number;
+  evaded: number;
+  parried: number;
+  absorbed: number;
+  skills: NehaTakenSkill[];
+  shields: NehaShield[];
 }
 
 export interface NehaEntityExtras {
@@ -32,6 +74,15 @@ export interface NehaEntityExtras {
   outcomes?: NehaHitOutcomes;
   healing?: number;
   hps?: number;
+  healingReceived?: number;
+  healSkills?: NehaHealSkill[];
+  effects?: NehaEffect[];
+  taken?: NehaTaken;
+  rdps?: NehaRdps;
+  absorbedGiven?: number;
+  shieldsGiven?: NehaShieldGiven[];
+  controlMs?: number;
+  controls?: NehaControl[];
   dungeon?: string;
   difficulty?: string;
 }

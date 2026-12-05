@@ -21,6 +21,12 @@ import { hyperAwakeningIds } from "./utils/buffs";
 
 export const IDENTITY_BRAND_SKILL_ID = -210230;
 
+/** A live number as the meter prints it: abbreviated, or whole when full numbers are on. */
+function liveSplit(live: boolean, n: number): [number | string, string] {
+  if (live && settings.app.meter.fullNumbers) return [Math.round(n).toLocaleString(), ""];
+  return abbreviateNumberSplit(n);
+}
+
 function getContributionScopeMembers(encounter: EncounterState, playerName: string): Entity[] {
   const parties = encounter.parties;
   if (parties.length > 0) {
@@ -97,14 +103,14 @@ export class EntityState {
 
   dpsString = $derived.by(() => {
     if (this.encounter.duration > 0 || !this.encounter.live) {
-      return abbreviateNumberSplit(this.easedDps ? this.easedDps.current : this.dps);
+      return liveSplit(this.encounter.live, this.easedDps ? this.easedDps.current : this.dps);
     } else {
-      return abbreviateNumberSplit(0);
+      return liveSplit(this.encounter.live, 0);
     }
   });
 
   damageDealt = $derived(this.entity.damageStats.damageDealt);
-  damageDealtString = $derived(abbreviateNumberSplit(this.damageDealt));
+  damageDealtString = $derived(liveSplit(this.encounter.live, this.damageDealt));
   baseDamage = $derived(getBaseDamage(this.entity.damageStats));
   ndmgString = $derived(abbreviateNumberSplit(this.baseDamage));
   rdamage = $derived(getRDamage(this.entity.damageStats));
@@ -197,6 +203,7 @@ export class EntityState {
   perfectRate = $derived(outcomeRate(this.outcomes?.perfect_hits, this.entity.skillStats.hits, this.outcomes));
   doubleRate = $derived(outcomeRate(this.outcomes?.double_hits, this.entity.skillStats.hits, this.outcomes));
   parriedRate = $derived(outcomeRate(this.outcomes?.parried_hits, this.entity.skillStats.hits, this.outcomes));
+  evadedRate = $derived(outcomeRate(this.outcomes?.evaded_hits, this.entity.skillStats.hits, this.outcomes));
   multiRate = $derived(outcomeRate(this.outcomes?.multi_hits, this.entity.skillStats.hits, this.outcomes));
 
   healing = $derived(this.entity.neha?.healing ?? 0);
@@ -207,6 +214,8 @@ export class EntityState {
   });
 
   incapacitatedTimeMs = $derived.by(() => {
+    const controlMs = this.entity.neha?.controlMs;
+    if (controlMs != null) return { total: controlMs, knockDown: 0, paralysis: 0, cc: 0, grab: 0 };
     const events = this.entity.damageStats.incapacitations;
     return {
       total: this.computeIncapacitatedTime(events),
@@ -366,6 +375,7 @@ export class EntityState {
   anyPerfect = $derived(this.anySkillOutcome("perfect_hits"));
   anyDouble = $derived(this.anySkillOutcome("double_hits"));
   anyParried = $derived(this.anySkillOutcome("parried_hits"));
+  anyEvaded = $derived(this.anySkillOutcome("evaded_hits"));
   anyMulti = $derived(this.anySkillOutcome("multi_hits"));
   anyExtraHits = $derived(this.anySkillOutcome("extra_hits"));
   anyDot = $derived(this.anySkillOutcome("dot_hits") || this.anySkillOutcome("dot_damage"));
@@ -394,8 +404,16 @@ export class EntityState {
     if (partyTotalDmg === 0) return 0;
     return ((partyTotalDmg - partyTotalUnbuffed) / partyTotalDmg) * 100;
   });
+  /** Credited more to others than others' effects added to them, so rCon% is their share of the party's damage. */
+  rdpsGiver = $derived(
+    this.isSupport || this.entity.damageStats.rdpsDamageGiven > this.entity.damageStats.rdpsDamageReceived
+  );
+  /** Damage dealt under others' effects of no confirmed value, which nDPS and rDPS leave uncredited. */
+  assistedReceived = $derived(this.entity.neha?.rdps?.unvaluedDamage ?? 0);
+  /** Others' damage dealt under this player's effects of no confirmed value, which rDPS leaves uncredited. */
+  assistedGiven = $derived(this.entity.neha?.rdps?.unvaluedGiven ?? 0);
   rdpsContribPercent = $derived.by(() => {
-    if (this.isSupport) {
+    if (this.rdpsGiver) {
       const partyTotalDmg = getContributionScopeDpsPlayers(this.encounter, this.entity.name).reduce(
         (acc, player) => acc + player.damageStats.damageDealt,
         0
@@ -407,7 +425,7 @@ export class EntityState {
     return (this.entity.damageStats.rdpsDamageReceived / this.damageDealt) * 100;
   });
   rdpsContribDamage = $derived.by(() =>
-    this.isSupport ? this.entity.damageStats.rdpsDamageGiven : this.entity.damageStats.rdpsDamageReceived
+    this.rdpsGiver ? this.entity.damageStats.rdpsDamageGiven : this.entity.damageStats.rdpsDamageReceived
   );
   darkGrenadeDamageReceived = $derived.by(() => {
     const split = this.encounter.contributionSplitByName.get(this.entity.name);

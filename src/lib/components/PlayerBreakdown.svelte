@@ -26,7 +26,8 @@
   import ClassTooltip from "./tooltips/ClassTooltip.svelte";
 
   interface Props {
-    handleRightClick: () => void;
+    /** Without it the table has no Back button. */
+    handleRightClick?: () => void;
     entity: Entity;
     enc: EncounterState;
   }
@@ -253,6 +254,9 @@
       {/if}
       {#if enc.curSettings.breakdown.parriedRate && entityState.anyParried}
         {@render outcomeCell(entityState.outcomes?.parried_hits, entityState.parriedRate)}
+      {/if}
+      {#if enc.curSettings.breakdown.evadedRate && entityState.anyEvaded}
+        {@render outcomeCell(entityState.outcomes?.evaded_hits, entityState.evadedRate)}
       {/if}
       {#if enc.curSettings.breakdown.multiRate && entityState.anyMulti}
         {@render outcomeCell(entityState.outcomes?.multi_hits, entityState.multiRate)}

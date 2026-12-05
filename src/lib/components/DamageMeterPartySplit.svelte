@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { screenshot, settings } from "#lib/stores.svelte.js";
+  import { rowHeight } from "#lib/neha/looks.ts";
+  import { meterRows } from "#lib/neha/rows.ts";
   import { EntityType } from "#lib/types.ts";
   import { flip } from "svelte/animate";
 
@@ -18,14 +20,17 @@
   const parties = $derived.by(() => {
     if (!settings.app.logs.splitPartyDamage || !enc.partyInfo || enc.live) {
       // all players (including esthers) in one party
+      const members = enc.players.map((player, i) => ({
+        entity: player,
+        name: player.name,
+        width: enc.playerDamagePercentages[i]
+      }));
+      const { pinSelf, maxRows, onlySelf, firstAtBottom } = settings.app.meter;
       return [
         {
           title: "",
           sortable: true,
-          members: enc.players.map((player, i) => ({
-            entity: player,
-            width: enc.playerDamagePercentages[i]
-          }))
+          members: enc.live ? meterRows(members, enc.localPlayer, pinSelf, maxRows, onlySelf, firstAtBottom) : members
         }
       ];
     }
@@ -106,7 +111,9 @@
           )}
           <tr
             animate:flip={{ duration: 200 }}
+            style={enc.live ? `height: ${rowHeight(settings.app.meter.barHeight)}` : undefined}
             class="h-7 px-2 py-1 {clickable && settings.app.general.underlineHovered ? 'hover:underline' : ''}"
+            class:opacity-50={enc.live && settings.app.meter.dimDead && member.entity.isDead}
             onclick={clickable ? () => inspectPlayer(member.entity.name) : null}
           >
             <PlayerRow {enc} entity={member.entity} width={member.width} sortable={party.sortable} />

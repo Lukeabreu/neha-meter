@@ -6,7 +6,7 @@
   import { nehaFeatures } from "#lib/neha/features.ts";
   import { settings, updateInfo } from "#lib/stores.svelte.ts";
   import { checkForUpdate } from "#lib/utils.ts";
-  import { noUpdateAvailable } from "#lib/utils/toasts.ts";
+  import { noUpdateAvailable, updateCheckFailed } from "#lib/utils/toasts.ts";
   import { createDialog, melt } from "@melt-ui/svelte";
   import { getVersion } from "@tauri-apps/api/app";
   import { onMount, type Snippet } from "svelte";
@@ -71,9 +71,6 @@
       <div class="m-4 flex items-center">
         <p class="text-xl font-semibold">
           Neha Meter
-          {#if settings.app.general.betaChannel}
-            <span class="text-base font-normal text-accent-500">Beta</span>
-          {/if}
         </p>
         <button use:melt={$close} class="ml-auto px-3 hover:opacity-60">
           <IconX class="size-7" />
@@ -106,10 +103,12 @@
           class="group absolute right-4 bottom-3.5"
           onclick={async () => {
             checking = true;
-            const update = await checkForUpdate(settings.app.general.betaChannel);
+            const status = await checkForUpdate();
             setTimeout(() => {
-              if (!update) {
+              if (status === "none") {
                 addToast(noUpdateAvailable);
+              } else if (status === "failed") {
+                addToast(updateCheckFailed);
               }
               checking = false;
             }, 900);

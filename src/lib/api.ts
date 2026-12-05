@@ -11,6 +11,7 @@ import type {
   EncounterEvent,
   EncountersOverview,
   IdentityEvent,
+  MeterTab,
   PersonalBest,
   RaidProgressionRange,
   RaidProgressionStatistics,
@@ -63,14 +64,23 @@ export const openMostRecentEncounter = async (): Promise<void> => {
 export const checkStartOnBoot = (): Promise<boolean> =>
   nehaFeatures.startOnBoot ? invoke("check_start_on_boot") : Promise.resolve(false);
 
-export const checkLoaRunning = (): Promise<boolean> =>
-  nehaFeatures.appUpdate ? invoke("check_loa_running") : Promise.resolve(false);
-
 // Resolves to the new state of the favorite.
 export const toggleEncounterFavorite = (id: number): Promise<boolean> =>
   nehaFeatures.savedFights ? invoke("toggle_encounter_favorite", { id }) : Promise.resolve(false);
 
 export const setClickthrough = (set: boolean): Promise<void> => invoke("set_clickthrough", { set });
+
+// The shortcut that locks the meter runs in the logs window; the meter learns of it here.
+export const emitClickthrough = (set: boolean): Promise<void> => emit("clickthrough-changed", set);
+
+export const onClickthrough = (handler: (set: boolean) => void) =>
+  listen<boolean>("clickthrough-changed", (event) => handler(event.payload));
+
+// Tab shortcuts are registered in the logs window too; the meter switches on this event.
+export const emitMeterTab = (tab: MeterTab): Promise<void> => emit("meter-tab", tab);
+
+export const onMeterTab = (handler: (tab: MeterTab) => void) =>
+  listen<MeterTab>("meter-tab", (event) => handler(event.payload));
 
 export const saveSettings = (_settings: AppSettings): Promise<void> => Promise.resolve();
 
@@ -99,20 +109,8 @@ export const setAlwaysOnTop = (enabled: boolean): Promise<void> => {
 
 export const writeLog = (_message: string): Promise<void> => Promise.resolve();
 
-export const checkBetaUpdate = (): Promise<{ version: string; body?: string } | null> =>
-  nehaFeatures.appUpdate ? invoke("check_beta_update") : Promise.resolve(null);
-
-export const installBetaUpdate = (): Promise<void> =>
-  nehaFeatures.appUpdate ? invoke("install_beta_update") : Promise.resolve();
-
-export const installStableUpdate = (): Promise<void> =>
-  nehaFeatures.appUpdate ? invoke("install_stable_update") : Promise.resolve();
-
 export const optimizeDatabase = (): Promise<void> =>
   nehaFeatures.savedFights ? invoke("optimize_database") : Promise.resolve();
-
-export const checkNinevehRunning = (): Promise<boolean> =>
-  nehaFeatures.appUpdate ? invoke("check_nineveh_running") : Promise.resolve(false);
 
 export const stopNineveh = (): Promise<void> =>
   nehaFeatures.captureDriver ? invoke("stop_nineveh") : Promise.resolve();

@@ -20,6 +20,7 @@
   import { EncounterState } from "#lib/encounter.svelte.ts";
   import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
   import { misc, settings } from "#lib/stores.svelte.ts";
+  import { combatOnlyWindow } from "#lib/utils/combatShow.svelte.ts";
   import { trackPersonalBest } from "#lib/utils/personalBest.svelte.ts";
   import {
     adminAlert,
@@ -45,6 +46,10 @@
   let bannedToastId: string | undefined;
 
   trackPersonalBest(enc, () => !settings.app.general.mini);
+  combatOnlyWindow(
+    () => settings.app.meter.combatOnly && !settings.app.general.mini,
+    () => enc.encounter
+  );
 
   function trackTimeout(fn: () => void, ms: number) {
     const id = setTimeout(() => {
@@ -214,11 +219,12 @@
         appWindow.show();
       } else {
         // hide with delay
+        // The backend always sends an encounter, an empty one after a reset, so a missing one never comes.
         hideTimeout = setTimeout(() => {
-          if (!enc.encounter) {
+          if (!misc.raidInProgress || !enc.encounter?.currentBossName) {
             appWindow.hide();
           }
-        }, settings.app.general.autoHideDelay);
+        }, settings.app.general.autoHideDelay * 1000);
       }
     }
     return () => {

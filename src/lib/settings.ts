@@ -30,6 +30,7 @@ export interface BreakdownBase extends DisplayFlags {
   hits: boolean;
   hpm: boolean;
   parriedRate: boolean;
+  evadedRate: boolean;
   multiRate: boolean;
   extraHits: boolean;
   dot: boolean;
@@ -95,6 +96,12 @@ export interface Shortcuts {
   pauseSession: string;
   manualSave: string;
   disableClickthrough: string;
+  tabDps: string;
+  tabParty: string;
+  tabSelf: string;
+  tabTank: string;
+  tabBoss: string;
+  tabDetails: string;
 }
 
 export interface CommonSettings extends DisplayFlags {
@@ -121,6 +128,30 @@ export interface MeterSettings extends CommonSettings {
   personalBest: boolean;
   showClassColors: boolean;
   pinSelfParty: boolean;
+  pinSelf: boolean;
+  dimDead: boolean;
+  fullNumbers: boolean;
+  /** Rows the live meter lists; 0 lists everyone. */
+  maxRows: number;
+  /** Opacity of the live and mini meter windows, 0.2 to 1. */
+  opacity: number;
+  rankNumbers: boolean;
+  onlySelf: boolean;
+  firstAtBottom: boolean;
+  /** Opacity of the live meter while clicks pass through it, 0.2 to 1. */
+  lockedOpacity: number;
+  /** Hides the header, boss bar and tabs during a fight until the pointer is over the meter. */
+  focusMode: boolean;
+  /** Only the rows, always. */
+  minimal: boolean;
+  /** A button in the live meter's header that copies the list on screen as text. */
+  copyButton: boolean;
+  /** Hides the live and mini meter outside fights, 10 s after the last one. */
+  combatOnly: boolean;
+  /** Strength of the background behind the rows, 0 to 1; text and bars keep their colour. */
+  background: number;
+  font: "default" | "system" | "mono";
+  barHeight: "compact" | "normal" | "tall";
   breakdown: MeterBreakdown;
 }
 
@@ -164,7 +195,7 @@ export const defaultSettings: AppSettings = {
     showDate: true,
     showDifficulty: true,
     showGate: false,
-    showDetails: false,
+    showDetails: true,
     showShields: true,
     showTanked: false,
     showBosses: false,
@@ -203,7 +234,13 @@ export const defaultSettings: AppSettings = {
     resetSession: "",
     pauseSession: "",
     manualSave: "",
-    disableClickthrough: ""
+    disableClickthrough: "",
+    tabDps: "Ctrl+Shift+1",
+    tabParty: "Ctrl+Shift+2",
+    tabSelf: "Ctrl+Shift+3",
+    tabTank: "Ctrl+Shift+4",
+    tabBoss: "Ctrl+Shift+5",
+    tabDetails: "Ctrl+Shift+6"
   },
   meter: {
     bossInfo: true,
@@ -228,15 +265,31 @@ export const defaultSettings: AppSettings = {
     damagePercent: true,
     deathTime: true,
     incapacitatedTime: false,
-    critRate: true,
+    critRate: false,
     critDmg: false,
-    frontAtk: true,
-    backAtk: true,
+    frontAtk: false,
+    backAtk: false,
     counters: false,
     skillInterrupts: false,
     pinSelfParty: false,
+    pinSelf: false,
+    dimDead: true,
+    fullNumbers: false,
+    maxRows: 0,
+    opacity: 1,
+    rankNumbers: false,
+    onlySelf: false,
+    firstAtBottom: false,
+    lockedOpacity: 0.7,
+    focusMode: false,
+    minimal: false,
+    copyButton: true,
+    combatOnly: false,
+    background: 1,
+    font: "default",
+    barHeight: "normal",
     positionalDmgPercent: true,
-    perfectRate: true,
+    perfectRate: false,
     doubleRate: false,
     supportContrib: false,
     rdpsContrib: false,
@@ -257,7 +310,7 @@ export const defaultSettings: AppSettings = {
       critDmg: false,
       frontAtk: true,
       backAtk: true,
-      avgDamage: false,
+      avgDamage: true,
       maxDamage: true,
       casts: true,
       interrupts: false,
@@ -268,9 +321,10 @@ export const defaultSettings: AppSettings = {
       perfectRate: true,
       doubleRate: true,
       parriedRate: true,
-      multiRate: false,
+      evadedRate: true,
+      multiRate: true,
       extraHits: false,
-      dot: false,
+      dot: true,
       supportContrib: false,
       rdpsContrib: false
     }
@@ -337,9 +391,10 @@ export const defaultSettings: AppSettings = {
       perfectRate: true,
       doubleRate: true,
       parriedRate: true,
-      multiRate: false,
+      evadedRate: true,
+      multiRate: true,
       extraHits: false,
-      dot: false,
+      dot: true,
       supportContrib: false,
       rdpsContrib: false
     }

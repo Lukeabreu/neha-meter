@@ -21,13 +21,8 @@
   let events: Set<UnlistenFn> = new Set();
 
   $effect.pre(() => {
-    settings.app.shortcuts.hideMeter;
-    settings.app.shortcuts.showLogs;
-    settings.app.shortcuts.showLatestEncounter;
-    settings.app.shortcuts.resetSession;
-    settings.app.shortcuts.pauseSession;
-    settings.app.shortcuts.manualSave;
-    settings.app.shortcuts.disableClickthrough;
+    // Reads every combo, so a change to any of them registers them again.
+    Object.values(settings.app.shortcuts);
 
     (async () => {
       await registerShortcuts();
@@ -68,7 +63,6 @@
       events.add(openUrlEvent);
 
       let version = await getVersion();
-      settings.app.general.betaChannel = version.toLowerCase().includes("beta");
       if (settings.version !== version) {
         settings.version = version;
         if (nehaFeatures.changelog) {
@@ -80,7 +74,12 @@
 
     if (!nehaFeatures.appUpdate) return;
 
-    const interval = setInterval(() => checkForUpdate(settings.app.general.betaChannel), 60 * 15 * 1000);
+    // This window starts hidden: an update found at startup brings it up with the dialog, a later
+    // one waits in it without taking the focus from the game.
+    (async () => {
+      if ((await checkForUpdate()) === "available") await showWindow();
+    })();
+    const interval = setInterval(checkForUpdate, 60 * 15 * 1000);
     return () => {
       clearInterval(interval);
     };

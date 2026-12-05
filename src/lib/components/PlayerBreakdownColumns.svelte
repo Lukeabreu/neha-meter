@@ -35,7 +35,7 @@
         return enc.encounter.anyRdpsContributions;
       },
       headerText: "nDMG",
-      headerTooltip: "Neutral Damage (self damage with incoming buffs removed)",
+      headerTooltip: "The skill's damage without what other players' effects added to it",
       value: ndmg,
       valueTooltip: ndmgTooltip
     },
@@ -72,7 +72,7 @@
         return enc.encounter.anyRdpsContributions;
       },
       headerText: "nDPS",
-      headerTooltip: "Neutral Damage per second (self damage with incoming buffs removed)",
+      headerTooltip: "nDMG per second: the skill's damage without what other players' effects added to it",
       value: ndps,
       valueTooltip: ndpsTooltip
     },
@@ -241,6 +241,17 @@
       headerTooltip: "Parried %: direct hits the target parried or blocked",
       value: parriedPct,
       valueTooltip: parriedTooltip
+    },
+
+    // Evaded %
+    {
+      show(enc) {
+        return enc.encounter.curSettings.breakdown.evadedRate && enc.anyEvaded;
+      },
+      headerText: "EVADE",
+      headerTooltip: "Evaded %: hits the target evaded",
+      value: evadedPct,
+      valueTooltip: evadedTooltip
     },
 
     // Multi-hit %
@@ -506,6 +517,14 @@
 
 {#snippet parriedTooltip(state: SkillState)}
   {@render rateTooltip(state.outcomes?.parried_hits, state.directHits)}
+{/snippet}
+
+{#snippet evadedPct(state: SkillState)}
+  {@render rateValue(state.evadedRate)}
+{/snippet}
+
+{#snippet evadedTooltip(state: SkillState)}
+  {@render rateTooltip(state.outcomes?.evaded_hits, state.directHits)}
 {/snippet}
 
 {#snippet multiPct(state: SkillState)}

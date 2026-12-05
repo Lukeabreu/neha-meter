@@ -31,7 +31,7 @@
 {/snippet}
 
 <!-- Render value + units -->
-{#snippet damageValue(val: [number, string])}
+{#snippet damageValue(val: [number | string, string])}
   {val[0]}<span class="text-xxs text-gray-300">{val[1]}</span>
 {/snippet}
 

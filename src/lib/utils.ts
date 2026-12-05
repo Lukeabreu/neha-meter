@@ -1,13 +1,15 @@
 import { bossHpMap } from "#lib/constants/encounters.ts";
 import { BossHpLog, type DamageStats, type Entity, EntityType, type IdentityLogType, type IdentityLogTypeValue } from "#lib/types.ts";
 import { writeImage } from "@tauri-apps/plugin-clipboard-manager";
-import { check as checkUpdate } from "@tauri-apps/plugin-updater";
+import { error as logError, info as logInfo } from "@tauri-apps/plugin-log";
+import { check as checkUpdate, type Update } from "@tauri-apps/plugin-updater";
 import { snapdom } from "@zumer/snapdom";
 import { tick } from "svelte";
 
-import { checkBetaUpdate, writeLog } from "./api";
+import { writeLog } from "./api";
 import { aion2ClassById } from "./neha/classes";
 import { nehaFeatures } from "./neha/features";
+import { runUpdateCheck, type UpdateCheck } from "./neha/update";
 import { addToast } from "./components/Toaster.svelte";
 import { screenshot, settings, updateInfo } from "./stores.svelte";
 import { screenshotError, screenshotSuccess } from "./utils/toasts";
@@ -67,35 +69,28 @@ export async function takeScreenshot(div?: HTMLElement) {
   }
 }
 
-export async function checkForUpdate(isBeta = false) {
-  if (!nehaFeatures.appUpdate) return false;
+export async function checkForUpdate(): Promise<UpdateCheck<Update>["status"]> {
+  if (!nehaFeatures.appUpdate) return "none";
 
-  try {
-    if (isBeta) {
-      const manifest = await checkBetaUpdate();
-      if (manifest) {
-        updateInfo.available = true;
-        updateInfo.isBeta = true;
-        updateInfo.manifest = { body: manifest.body };
-      } else {
-        updateInfo.available = false;
-      }
-      return updateInfo.available;
-    }
-
-    const manifest = await checkUpdate();
-    if (manifest !== null) {
-      updateInfo.available = true;
-      updateInfo.isBeta = false;
-      updateInfo.manifest = manifest;
+  const result = await runUpdateCheck(() => checkUpdate());
+  if (result.status === "available") {
+    const current = updateInfo.manifest;
+    if (current && current.version === result.update.version) {
+      // Each answer holds a resource in the backend; the one already shown is kept.
+      void result.update.close();
     } else {
-      updateInfo.available = false;
+      updateInfo.manifest = result.update;
+      void current?.close();
     }
-
-    return updateInfo.available;
-  } catch (err) {
-    await writeLog(String(err));
+    updateInfo.available = true;
+    void logInfo(`update check: ${result.update.version} is available`);
+  } else if (result.status === "none") {
+    updateInfo.available = false;
+    void logInfo("update check: no update");
+  } else {
+    void logError(`update check failed: ${result.error}`);
   }
+  return result.status;
 }
 
 export function tryParseInt(intString: string | number, defaultValue = 0) {

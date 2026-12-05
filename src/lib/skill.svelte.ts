@@ -88,6 +88,7 @@ export class SkillState {
   perfectRate = $derived(outcomeRate(this.outcomes?.perfect_hits, this.skill.hits, this.outcomes));
   doubleRate = $derived(outcomeRate(this.outcomes?.double_hits, this.skill.hits, this.outcomes));
   parriedRate = $derived(outcomeRate(this.outcomes?.parried_hits, this.skill.hits, this.outcomes));
+  evadedRate = $derived(outcomeRate(this.outcomes?.evaded_hits, this.skill.hits, this.outcomes));
   multiRate = $derived(outcomeRate(this.outcomes?.multi_hits, this.skill.hits, this.outcomes));
 
   averagePerCast = $derived(this.skill.casts > 0 ? this.skill.totalDamage / this.skill.casts : 0);

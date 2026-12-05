@@ -6,6 +6,7 @@
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import {
     IconCamera,
+    IconCopy,
     IconChevronDown,
     IconMinus,
     IconPause,
@@ -27,7 +28,11 @@
   import { MediaQuery } from "svelte/reactivity";
   import { fly } from "svelte/transition";
 
-  let { enc, screenshotDiv }: { enc: EncounterState; screenshotDiv?: HTMLElement } = $props();
+  let {
+    enc,
+    screenshotDiv,
+    copyList
+  }: { enc: EncounterState; screenshotDiv?: HTMLElement; copyList?: () => void } = $props();
 
   const appWindow = getCurrentWebviewWindow();
 
@@ -83,7 +88,7 @@
     <div data-tauri-drag-region class="flex min-w-0 cursor-default items-center gap-1 overflow-hidden whitespace-nowrap">
       {#if settings.app.general.bossOnlyDamage}
         <QuickTooltip tooltip="Boss Only Damage">
-          <img src="/images/icons/boss.png" alt="Boss Only Damage" class="size-5 shrink-0" data-tauri-drag-region />
+          <img src="/images/icons/app.png" alt="Boss Only Damage" class="size-5 shrink-0" data-tauri-drag-region />
         </QuickTooltip>
       {/if}
       <div data-tauri-drag-region class="w-10">
@@ -152,6 +157,13 @@
               {:else}
                 <IconPause class="size-5 opacity-80 group-hover:text-accent-500/80" />
               {/if}
+            </QuickTooltip>
+          </button>
+        {/if}
+        {#if copyList && settings.app.meter.copyButton}
+          <button class="group" onclick={copyList} data-testid="copy-list">
+            <QuickTooltip tooltip="Copy this list as text for a chat">
+              <IconCopy class="size-4.5 group-hover:text-accent-500/80" />
             </QuickTooltip>
           </button>
         {/if}
@@ -250,7 +262,10 @@
       <button
         use:melt={$item}
         class="group flex items-center justify-between gap-2"
-        onclick={() => appWindow.setIgnoreCursorEvents(true)}
+        onclick={async () => {
+          await appWindow.setIgnoreCursorEvents(true);
+          misc.clickthrough = true;
+        }}
       >
         <p class="group-hover:text-accent-500/80">Clickthrough</p>
         <IconPointer class="size-5 group-hover:text-accent-500/80" />

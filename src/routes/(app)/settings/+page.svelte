@@ -243,7 +243,9 @@
       {#if settings.app.general.mini}
         {@render settingsTab("Mini")}
       {/if}
-      {@render settingsTab("Buffs")}
+      {#if nehaFeatures.buffs}
+        {@render settingsTab("Buffs")}
+      {/if}
       {@render settingsTab("Colors")}
       {@render settingsTab("Shortcuts")}
       {@render settingsTab("Database")}
@@ -275,7 +277,7 @@
             </div>
           </div>
         {/if}
-        <label class="flex items-center gap-2">
+        <label class="flex items-center gap-2" class:hidden={!nehaFeatures.startOnBoot}>
           <input
             type="checkbox"
             bind:checked={settings.app.general.startOnBoot}
@@ -293,7 +295,7 @@
           "general",
           "lowPerformanceMode",
           "Low Performance Mode",
-          "Lowers meter UI update frequency, skips extra rDPS stat calculations. (Requires Restart)"
+          "Numbers jump to each new value instead of gliding, and the boss and dummy bars stop animating."
         )}
         {@render settingOption(
           "general",
@@ -325,12 +327,12 @@
           "Hide Names",
           "Hides player names completely, will not show class name either."
         )}
-        {@render settingOption(
+        {#if nehaFeatures.screenshot}{@render settingOption(
           "general",
           "hideLogo",
           "Hide Logo in Screenshot",
           'Hides the meter name "Neha Meter" in the screenshot.'
-        )}
+        )}{/if}
         <label class="flex items-center gap-2">
           <input
             type="checkbox"
@@ -349,7 +351,7 @@
           "general",
           "showDetails",
           "Show Details",
-          "Enables live details tab in live meter for your character."
+          "Shows the DETAILS tab in the live meter: each player's deaths with the hits before them, and your skill table."
         )}
         {@render settingOption(
           "general",
@@ -357,7 +359,7 @@
           "Show Raids Only",
           "Leave Training Scarecrow runs out of Past Encounters; they stay under its Training dummy filter. The list says how many fights this hides."
         )}
-        <label class="flex items-center gap-2">
+        <label class="flex items-center gap-2" class:hidden={!nehaFeatures.capturePort}>
           <input
             type="checkbox"
             bind:checked={settings.app.general.autoIface}
@@ -369,7 +371,7 @@
             <div class="text-xs text-neutral-300">Automatically select port to listen on. (Requires Restart)</div>
           </div>
         </label>
-        {#if !settings.app.general.autoIface}
+        {#if nehaFeatures.capturePort && !settings.app.general.autoIface}
           <div>
             <label class="flex items-center">
               <input
@@ -387,12 +389,12 @@
             </label>
           </div>
         {/if}
-        {@render settingOption(
+        {#if nehaFeatures.liveShare}{@render settingOption(
           "general",
           "experimentalFeatures",
           "Enable Experimental Features",
           "Enables experimental features that may not be fully complete or stable."
-        )}
+        )}{/if}
         <div class="w-fit" class:hidden={!nehaFeatures.captureDriver}>
           <label class="flex items-center gap-2">
             <input
@@ -439,51 +441,51 @@
           "Abbreviate Header",
           "Abbreviates the Total DMG and Total DPS numbers in the header"
         )}
-        {@render settingOption(
+        {#if nehaFeatures.parties}{@render settingOption(
           "logs",
           "splitPartyDamage",
           "Split Party Damage",
           "Split players into their respective parties for damage dealt"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.parties}{@render settingOption(
           "logs",
           "splitPartyBuffs",
           "Split Party Buffs",
           "Split players into their respective parties for party buffs"
-        )}
+        )}{/if}
         {@render settingOption(
           "logs",
           "deathTime",
           "Deaths",
           "Show how many times a party member died and how long they have been dead"
         )}
-        {@render settingOption(
+        {#if nehaFeatures.incapacitation}{@render settingOption(
           "logs",
           "incapacitatedTime",
           "Incapacitated Time",
           "Show how long a party member has been incapacitated for (e.g. on the floor, paralyzed, stunned, grabbed)"
-        )}
+        )}{/if}
         {@render settingOption(
           "logs",
           "damage",
           "Damage",
           "Show the damage dealt by the player in the current encounter"
         )}
-        {@render settingOption("logs", "ndmg", "nDMG", "Neutral Damage (self damage with incoming buffs removed)")}
-        {@render settingOption(
+        {#if nehaFeatures.buffCredit}{@render settingOption("logs", "ndmg", "nDMG", "Neutral Damage (self damage with incoming buffs removed)")}{/if}
+        {#if nehaFeatures.buffCredit}{@render settingOption(
           "logs",
           "rdmg",
           "rDMG",
           "Raid Damage (self damage + damage given to others from synergies and buffs)"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.unbuffedDamage}{@render settingOption(
           "logs",
           "unbuffedDamage",
           "uDMG",
           "Unbuffed Damage Dealt (damage excluding support buffs/debuffs)"
-        )}
-        {@render settingOption("logs", "supportContrib", "Contribution %", "Show legacy uDPS Con% contribution column")}
-        {@render settingOption("logs", "rdpsContrib", "rCon%", "Show rDPS rCon% contribution column")}
+        )}{/if}
+        {#if nehaFeatures.unbuffedDamage}{@render settingOption("logs", "supportContrib", "Contribution %", "Show legacy uDPS Con% contribution column")}{/if}
+        {#if nehaFeatures.buffCredit}{@render settingOption("logs", "rdpsContrib", "rCon%", "Show rDPS rCon% contribution column")}{/if}
         {@render settingOption(
           "logs",
           "damagePercent",
@@ -491,24 +493,24 @@
           "Show the damage percentage of the player relative to the entire raid"
         )}
         {@render settingOption("logs", "dps", "DPS", "Show the current damage per second")}
-        {@render settingOption(
+        {#if nehaFeatures.buffCredit}{@render settingOption(
           "logs",
           "ndps",
           "nDPS",
           "Neutral Damage per second (self damage with incoming buffs removed)"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.buffCredit}{@render settingOption(
           "logs",
           "rdps",
           "rDPS",
           "Raid Damage per second (self damage + damage given to others from synergies and buffs)"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.unbuffedDamage}{@render settingOption(
           "logs",
           "unbuffedDps",
           "Unbuffed/Buffed DPS",
           "Pseudo rDPS from in-game Combat Analyzer. Shows damage per second without support buffs"
-        )}
+        )}{/if}
         {@render settingOption(
           "logs",
           "hps",
@@ -544,13 +546,13 @@
           "Show front/back attack percentage as % of total damage"
         )}
         {@render settingOption("logs", "stagger", "Stagger", "Show the total stagger damage dealt")}
-        {@render settingOption("logs", "counters", "Counters", "Show the number of counters hit")}
-        {@render settingOption(
+        {#if nehaFeatures.counters}{@render settingOption("logs", "counters", "Counters", "Show the number of counters hit")}{/if}
+        {#if nehaFeatures.skillInterrupts}{@render settingOption(
           "logs",
           "skillInterrupts",
           "Skill Interrupts",
           "Show how many times player skills were interrupted (broken down by paralysis, push, crowd control, grab, and other)"
-        )}
+        )}{/if}
         <div class="mt-4 h-px w-full bg-neutral-600"></div>
         <div class="py-2 text-sm">Skill Breakdown</div>
         {@render settingOption("logs", "damage", "Skill Damage", "Show the total damage dealt by the skill", true)}
@@ -562,13 +564,13 @@
           true
         )}
         {@render settingOption("logs", "dps", "Skill DPS", "Show the damage per second of the skill", true)}
-        {@render settingOption(
+        {#if nehaFeatures.buffCredit}{@render settingOption(
           "logs",
           "ndps",
           "Skill nDMG / nDPS",
           "Neutral Damage and Neutral DPS per skill (self damage with incoming buffs removed)",
           true
-        )}
+        )}{/if}
         {@render settingOption(
           "logs",
           "critRate",
@@ -576,13 +578,13 @@
           "Show the critical strike rate of the skill",
           true
         )}
-        {@render settingOption(
+        {#if nehaFeatures.castLog}{@render settingOption(
           "logs",
           "adjustedCritRate",
           "Skill Adjusted Crit Rate",
           "Show the adjusted critical strike rate. Hits that are less than 5% of the average cast are excluded. Useful for skills with one big hit and many smaller hits like Doomsday.",
           true
-        )}
+        )}{/if}
         {@render settingOption(
           "logs",
           "critDmg",
@@ -627,6 +629,13 @@
         )}
         {@render settingOption(
           "logs",
+          "evadedRate",
+          "Skill Evaded %",
+          "Show the percentage of the skill's hits the target evaded",
+          true
+        )}
+        {@render settingOption(
+          "logs",
           "multiRate",
           "Skill Multi-hit %",
           "Show the percentage of the skill's direct hits that carried extra hits",
@@ -667,13 +676,13 @@
           "Show the total number of casts of the skill (note: cancelled skills still count as cast)",
           true
         )}
-        {@render settingOption(
+        {#if nehaFeatures.skillInterrupts}{@render settingOption(
           "logs",
           "interrupts",
           "Skill Interrupts",
           "Show how many times each skill was interrupted by paralysis, push, crowd control, grab, or other effects",
           true
-        )}
+        )}{/if}
         {@render settingOption("logs", "cpm", "Skill Casts/min", "Show the casts per minute of the skill", true)}
         {@render settingOption(
           "logs",
@@ -693,12 +702,12 @@
       {:else if currentTab === "Meter"}
         <ScarecrowRuns />
         {@render settingOption("meter", "bossInfo", "Boss HP Info", "Show boss info in live meter")}
-        {@render settingOption(
+        {#if nehaFeatures.bossHpBars}{@render settingOption(
           "meter",
           "bossHpBar",
           "Boss HP Bars",
           "Show boss HP bars (e.g. x65) for the current boss. turn this off to show hp percentage."
-        )}
+        )}{/if}
         {@render settingOption(
           "meter",
           "splitBossHpBar",
@@ -729,12 +738,12 @@
           "Show Boss Stagger",
           "Shows the boss's stagger gauge on the boss bar: how much is left, locked, or broken. Nothing for a boss without a gauge"
         )}
-        {@render settingOption(
+        {#if nehaFeatures.personalBest}{@render settingOption(
           "meter",
           "personalBest",
           "Personal Best",
           "Show how your nDPS/Buff Performance compares with your best cleared log of this fight "
-        )}
+        )}{/if}
         {@render settingOption(
           "meter",
           "showClassColors",
@@ -743,49 +752,166 @@
         )}
         {@render settingOption(
           "meter",
+          "pinSelf",
+          "Pin Me to Top",
+          "Always list your own row first, in the live and the mini meter."
+        )}
+        {@render settingOption(
+          "meter",
+          "dimDead",
+          "Dim Dead Players",
+          "Fade a player's row while they are dead, in the live and the mini meter."
+        )}
+        {@render settingOption(
+          "meter",
+          "fullNumbers",
+          "Full Numbers",
+          "Show damage and DPS in full in the live and the mini meter: 141,645 instead of 141.6k."
+        )}
+        <label class="flex items-center">
+          <input
+            type="number"
+            min="0"
+            max="50"
+            class="form-input h-8 w-14 rounded-md border-0 bg-neutral-700 text-sm focus:ring-0"
+            bind:value={settings.app.meter.maxRows}
+            onchange={() => {
+              settings.app.meter.maxRows = Math.min(Math.max(Math.round(Number(settings.app.meter.maxRows) || 0), 0), 50);
+            }}
+          />
+          <div class="ml-5">
+            <div class="text-sm">Max Rows</div>
+            <div class="text-xs text-neutral-300">
+              How many players the live meter lists, 0 for everyone (the mini meter shows at most 8). Your own row
+              always stays.
+            </div>
+          </div>
+        </label>
+        <label class="flex items-center gap-2">
+          <input
+            type="range"
+            min="0.2"
+            max="1"
+            step="0.05"
+            class="w-28 accent-accent-500"
+            bind:value={settings.app.meter.opacity}
+            onchange={() => {
+              settings.app.meter.opacity = Number(settings.app.meter.opacity);
+            }}
+          />
+          <div class="ml-5">
+            <div class="text-sm">Meter Opacity: {Math.round(settings.app.meter.opacity * 100)}%</div>
+            <div class="text-xs text-neutral-300">How see-through the live and the mini meter are.</div>
+          </div>
+        </label>
+        <label class="flex items-center gap-2">
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            class="w-28 accent-accent-500"
+            bind:value={settings.app.meter.background}
+          />
+          <div class="ml-5">
+            <div class="text-sm">Background: {Math.round(settings.app.meter.background * 100)}%</div>
+            <div class="text-xs text-neutral-300">How dark the background behind the rows is; text and bars stay solid.</div>
+          </div>
+        </label>
+        <label class="flex items-center gap-2">
+          <input
+            type="range"
+            min="0.2"
+            max="1"
+            step="0.05"
+            class="w-28 accent-accent-500"
+            bind:value={settings.app.meter.lockedOpacity}
+          />
+          <div class="ml-5">
+            <div class="text-sm">Locked Opacity: {Math.round(settings.app.meter.lockedOpacity * 100)}%</div>
+            <div class="text-xs text-neutral-300">Opacity of the live meter while clicks pass through it (Toggle Clickthrough shortcut).</div>
+          </div>
+        </label>
+        {@render settingOption("meter", "rankNumbers", "Show Rank Numbers", "Show each player's place (1, 2, 3...) before the name in the live and the mini meter.")}
+        {@render settingOption("meter", "onlySelf", "Show Only My Damage", "List only your own row in the live and the mini meter. The totals still count everyone.")}
+        {@render settingOption("meter", "firstAtBottom", "First Place at the Bottom", "List the live meter from the last place up, for a meter low on the screen.")}
+        {@render settingOption("meter", "focusMode", "Focus Mode", "Hide the header, boss bar and tabs during a fight. Hover the meter to bring them back.")}
+        {@render settingOption("meter", "minimal", "Minimal Meter", "Show only the player rows, always. Hover the meter to bring the header and tabs back.")}
+        {@render settingOption("meter", "copyButton", "Copy Button", "A button in the live meter's header that copies the list on screen as text, ready to paste in a chat.")}
+        {@render settingOption("meter", "combatOnly", "Only Show During Combat", "Show the live and the mini meter only during a fight, hiding them 10 s after it ends.")}
+        <label class="flex items-center gap-2">
+          <select
+            bind:value={settings.app.meter.font}
+            class="form-select w-28 rounded-md border-0 bg-neutral-700 text-sm focus:ring-0"
+          >
+            <option value="default">Default</option>
+            <option value="system">System</option>
+            <option value="mono">Monospace</option>
+          </select>
+          <div class="ml-5">
+            <div class="text-sm">Meter Font</div>
+            <div class="text-xs text-neutral-300">Font of the live and the mini meter.</div>
+          </div>
+        </label>
+        <label class="flex items-center gap-2">
+          <select
+            bind:value={settings.app.meter.barHeight}
+            class="form-select w-28 rounded-md border-0 bg-neutral-700 text-sm focus:ring-0"
+          >
+            <option value="compact">Compact</option>
+            <option value="normal">Normal</option>
+            <option value="tall">Tall</option>
+          </select>
+          <div class="ml-5">
+            <div class="text-sm">Row Height</div>
+            <div class="text-xs text-neutral-300">Height of each player row in the live meter.</div>
+          </div>
+        </label>
+        {#if nehaFeatures.parties}{@render settingOption(
+          "meter",
           "splitPartyBuffs",
           "Split Party Buffs",
           "Split players into their respective parties for party buffs"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.parties}{@render settingOption(
           "meter",
           "pinSelfParty",
           "Pin Player Party",
           "Pin the local player's party to the top of the meter in the when party buffs are split."
-        )}
+        )}{/if}
         {@render settingOption(
           "meter",
           "deathTime",
           "Deaths",
           "Show how many times a party member died and how long they have been dead"
         )}
-        {@render settingOption(
+        {#if nehaFeatures.incapacitation}{@render settingOption(
           "meter",
           "incapacitatedTime",
           "Incapacitated Time",
           "Show how long a party member has been incapacitated for (e.g. on the floor, paralyzed, stunned, grabbed)"
-        )}
+        )}{/if}
         {@render settingOption("meter", "damage", "Damage", "Show the damage dealt by player in the current encounter")}
-        {@render settingOption("meter", "ndmg", "nDMG", "Neutral Damage (self damage with incoming buffs removed)")}
-        {@render settingOption(
+        {#if nehaFeatures.buffCredit}{@render settingOption("meter", "ndmg", "nDMG", "Neutral Damage (self damage with incoming buffs removed)")}{/if}
+        {#if nehaFeatures.buffCredit}{@render settingOption(
           "meter",
           "rdmg",
           "rDMG",
           "Raid Damage (self damage + damage given to others from synergies and buffs)"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.unbuffedDamage}{@render settingOption(
           "meter",
           "unbuffedDamage",
           "uDMG",
           "Unbuffed Damage Dealt (damage excluding support buffs/debuffs)"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.unbuffedDamage}{@render settingOption(
           "meter",
           "supportContrib",
           "Contribution %",
           "Show legacy uDPS Con% contribution column"
-        )}
-        {@render settingOption("meter", "rdpsContrib", "rCon%", "Show rDPS rCon% contribution column")}
+        )}{/if}
+        {#if nehaFeatures.buffCredit}{@render settingOption("meter", "rdpsContrib", "rCon%", "Show rDPS rCon% contribution column")}{/if}
         {@render settingOption(
           "meter",
           "damagePercent",
@@ -793,24 +919,24 @@
           "Show the damage percentage of the player relative to the entire raid"
         )}
         {@render settingOption("meter", "dps", "DPS", "Show the current damage per second")}
-        {@render settingOption(
+        {#if nehaFeatures.buffCredit}{@render settingOption(
           "meter",
           "ndps",
           "nDPS",
           "Neutral Damage per second (self damage with incoming buffs removed)"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.buffCredit}{@render settingOption(
           "meter",
           "rdps",
           "rDPS",
           "Raid Damage per second (self damage + damage given to others from synergies and buffs)"
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.unbuffedDamage}{@render settingOption(
           "meter",
           "unbuffedDps",
           "Unbuffed/Buffed DPS",
           "Pseudo rDPS from in-game Combat Analyzer. Shows damage per second without support buffs"
-        )}
+        )}{/if}
         {@render settingOption(
           "meter",
           "hps",
@@ -846,13 +972,13 @@
           "Show front/back attack percentage as % of total damage instead of % of hits"
         )}
         {@render settingOption("meter", "stagger", "Stagger", "Show the total stagger damage dealt")}
-        {@render settingOption("meter", "counters", "Counters", "Show the number of counters hit")}
-        {@render settingOption(
+        {#if nehaFeatures.counters}{@render settingOption("meter", "counters", "Counters", "Show the number of counters hit")}{/if}
+        {#if nehaFeatures.skillInterrupts}{@render settingOption(
           "meter",
           "skillInterrupts",
           "Skill Interrupts",
           "Show how many times your skills were cancelled (interrupted by paralysis, push, crowd control, grab, etc.)"
-        )}
+        )}{/if}
         <div class="mt-4 h-px w-full bg-neutral-600"></div>
         <div class="py-2 text-sm">Skill Breakdown</div>
         {@render settingOption("meter", "damage", "Skill Damage", "Show the total damage dealt by the skill", true)}
@@ -864,13 +990,13 @@
           true
         )}
         {@render settingOption("meter", "dps", "Skill DPS", "Show the damage per second of the skill", true)}
-        {@render settingOption(
+        {#if nehaFeatures.buffCredit}{@render settingOption(
           "meter",
           "ndps",
           "Skill nDMG / nDPS",
           "Neutral Damage and Neutral DPS per skill (self damage with incoming buffs removed)",
           true
-        )}
+        )}{/if}
         {@render settingOption(
           "meter",
           "critRate",
@@ -922,6 +1048,13 @@
         )}
         {@render settingOption(
           "meter",
+          "evadedRate",
+          "Skill Evaded %",
+          "Show the percentage of the skill's hits the target evaded",
+          true
+        )}
+        {@render settingOption(
+          "meter",
           "multiRate",
           "Skill Multi-hit %",
           "Show the percentage of the skill's direct hits that carried extra hits",
@@ -962,13 +1095,13 @@
           "Show the total number of casts of the skill (note: cancelled skills still count as cast)",
           true
         )}
-        {@render settingOption(
+        {#if nehaFeatures.skillInterrupts}{@render settingOption(
           "meter",
           "interrupts",
           "Skill Interrupts",
           "Show how many times each skill was interrupted by paralysis, push, crowd control, grab, or other effects",
           true
-        )}
+        )}{/if}
         {@render settingOption("meter", "cpm", "Skill Casts/min", "Show the casts per minute of the skill", true)}
         {@render settingOption(
           "meter",
@@ -1007,8 +1140,8 @@
         {@render settingOption(
           "mini",
           "bossHpBar",
-          "Boss HP Bars",
-          "Show boss HP bars (e.g. x65) for the current boss."
+          "Boss HP",
+          "Show the boss's name and health above the players."
         )}
         <div class="flex flex-col gap-2">
           <p>Player Info</p>
@@ -1033,12 +1166,12 @@
           </div>
         </div>
       {:else if currentTab === "Buffs"}
-        {@render settingOption(
+        {#if nehaFeatures.buffs}{@render settingOption(
           "buffs",
           "default",
           "Offensive Buffs Only",
           "Only show Damage, Crit, Atk Speed, and Cooldown buffs. Disabling this will show all buffs"
-        )}
+        )}{/if}
       {:else if currentTab === "Accessibility"}
         {@render scaleOption("meter")}
         {@render scaleOption("logs")}
@@ -1074,19 +1207,21 @@
           "Underline Hovered",
           "Underlines the text in the row when hovering over it for better readability"
         )}
-        {@render settingOption(
+        {#if nehaFeatures.launchWindows}{@render settingOption(
           "general",
           "hideMeterOnStart",
           "Hide Meter on Launch",
           "Hide the meter window when starting the app."
-        )}
-        {@render settingOption(
+        )}{/if}
+        {#if nehaFeatures.launchWindows}{@render settingOption(
           "general",
           "hideLogsOnStart",
           "Hide Logs on Launch",
           "Hide the logs window when starting the app."
-        )}
-        {#if settings.app.general.isWin11}
+        )}{/if}
+        {#if !nehaFeatures.windowBlur}
+          <!-- No blur: the backend has no command for it. -->
+        {:else if settings.app.general.isWin11}
           <label class="flex items-center gap-2">
             <input
               type="checkbox"

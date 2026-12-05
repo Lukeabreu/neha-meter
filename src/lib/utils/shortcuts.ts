@@ -1,13 +1,16 @@
 import {
+  emitMeterTab,
   openMostRecentEncounter,
   resetRequest,
   saveRequest,
+  emitClickthrough,
   setClickthrough,
   toggleMeterPause,
   toggleWindow,
   Window
 } from "#lib/api.ts";
 import { misc, settings } from "#lib/stores.svelte.ts";
+import { MeterTab } from "#lib/types.ts";
 import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 
 export type Shortcut = {
@@ -44,8 +47,15 @@ export const shortcuts: Record<string, Shortcut> = {
     action: async () => {
       await setClickthrough(!misc.clickthrough);
       misc.clickthrough = !misc.clickthrough;
+      await emitClickthrough(misc.clickthrough);
     }
-  }
+  },
+  tabDps: { name: "Meter Tab: DPS", action: () => emitMeterTab(MeterTab.DAMAGE) },
+  tabParty: { name: "Meter Tab: PARTY", action: () => emitMeterTab(MeterTab.PARTY_BUFFS) },
+  tabSelf: { name: "Meter Tab: SELF", action: () => emitMeterTab(MeterTab.SELF_BUFFS) },
+  tabTank: { name: "Meter Tab: TANK", action: () => emitMeterTab(MeterTab.TANK) },
+  tabBoss: { name: "Meter Tab: BOSS", action: () => emitMeterTab(MeterTab.BOSS) },
+  tabDetails: { name: "Meter Tab: DETAILS", action: () => emitMeterTab(MeterTab.DETAILS) }
 };
 
 export async function registerShortcuts() {

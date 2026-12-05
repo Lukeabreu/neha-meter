@@ -157,7 +157,9 @@ export class EncounterState {
       if (ds.buffedByIdentity > 0) anySupportIdentity = true;
       if (ds.debuffedBySupport > 0) anySupportBrand = true;
       if (ds.buffedByHat && ds.buffedByHat > 0) anySupportHat = true;
-      if (ds.incapacitations && ds.incapacitations.length > 0) anyPlayerIncapacitated = true;
+      if ((ds.incapacitations && ds.incapacitations.length > 0) || (p.neha?.controlMs ?? 0) > 0) {
+        anyPlayerIncapacitated = true;
+      }
       if (ds.incapacitations?.some((event) => event.type === "GRAB")) anyPlayerGrabbed = true;
       if (ds.stagger > 0) anyStagger = true;
       if (ds.unbuffedDamage > 0) anyUnbuffedDamage = true;

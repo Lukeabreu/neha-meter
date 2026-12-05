@@ -163,6 +163,15 @@ export const noUpdateAvailable: AddToastProps<ToastData> = {
   closeDelay: 2000
 };
 
+export const updateCheckFailed: AddToastProps<ToastData> = {
+  data: {
+    title: "",
+    description: "The update check failed, please try again later",
+    color: error
+  },
+  closeDelay: 4000
+};
+
 export const bannedEvent: AddToastProps<ToastData> = {
   data: {
     title: "Banned Player Detected",
@@ -170,4 +179,31 @@ export const bannedEvent: AddToastProps<ToastData> = {
     color: error
   },
   closeDelay: 99999999
+};
+
+export const listCopied: AddToastProps<ToastData> = {
+  data: {
+    title: "",
+    description: "List copied, ready to paste in a chat",
+    color: success
+  },
+  closeDelay: 1800
+};
+
+export const listNotCopied: AddToastProps<ToastData> = {
+  data: {
+    title: "",
+    description: "Not copied: the clipboard refused it",
+    color: error
+  },
+  closeDelay: 2500
+};
+
+export const nothingToCopy: AddToastProps<ToastData> = {
+  data: {
+    title: "",
+    description: "This tab has no list to copy",
+    color: error
+  },
+  closeDelay: 2500
 };
