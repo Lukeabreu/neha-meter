@@ -629,6 +629,13 @@
         )}
         {@render settingOption(
           "logs",
+          "evadedRate",
+          "Skill Evaded %",
+          "Show the percentage of the skill's hits the target evaded",
+          true
+        )}
+        {@render settingOption(
+          "logs",
           "multiRate",
           "Skill Multi-hit %",
           "Show the percentage of the skill's direct hits that carried extra hits",
@@ -795,6 +802,67 @@
           <div class="ml-5">
             <div class="text-sm">Meter Opacity: {Math.round(settings.app.meter.opacity * 100)}%</div>
             <div class="text-xs text-neutral-300">How see-through the live and the mini meter are.</div>
+          </div>
+        </label>
+        <label class="flex items-center gap-2">
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            class="w-28 accent-accent-500"
+            bind:value={settings.app.meter.background}
+          />
+          <div class="ml-5">
+            <div class="text-sm">Background: {Math.round(settings.app.meter.background * 100)}%</div>
+            <div class="text-xs text-neutral-300">How dark the background behind the rows is; text and bars stay solid.</div>
+          </div>
+        </label>
+        <label class="flex items-center gap-2">
+          <input
+            type="range"
+            min="0.2"
+            max="1"
+            step="0.05"
+            class="w-28 accent-accent-500"
+            bind:value={settings.app.meter.lockedOpacity}
+          />
+          <div class="ml-5">
+            <div class="text-sm">Locked Opacity: {Math.round(settings.app.meter.lockedOpacity * 100)}%</div>
+            <div class="text-xs text-neutral-300">Opacity of the live meter while clicks pass through it (Toggle Clickthrough shortcut).</div>
+          </div>
+        </label>
+        {@render settingOption("meter", "rankNumbers", "Show Rank Numbers", "Show each player's place (1, 2, 3...) before the name in the live and the mini meter.")}
+        {@render settingOption("meter", "onlySelf", "Show Only My Damage", "List only your own row in the live and the mini meter. The totals still count everyone.")}
+        {@render settingOption("meter", "firstAtBottom", "First Place at the Bottom", "List the live meter from the last place up, for a meter low on the screen.")}
+        {@render settingOption("meter", "focusMode", "Focus Mode", "Hide the header, boss bar and tabs during a fight. Hover the meter to bring them back.")}
+        {@render settingOption("meter", "minimal", "Minimal Meter", "Show only the player rows, always. Hover the meter to bring the header and tabs back.")}
+        <label class="flex items-center gap-2">
+          <select
+            bind:value={settings.app.meter.font}
+            class="form-select w-28 rounded-md border-0 bg-neutral-700 text-sm focus:ring-0"
+          >
+            <option value="default">Default</option>
+            <option value="system">System</option>
+            <option value="mono">Monospace</option>
+          </select>
+          <div class="ml-5">
+            <div class="text-sm">Meter Font</div>
+            <div class="text-xs text-neutral-300">Font of the live and the mini meter.</div>
+          </div>
+        </label>
+        <label class="flex items-center gap-2">
+          <select
+            bind:value={settings.app.meter.barHeight}
+            class="form-select w-28 rounded-md border-0 bg-neutral-700 text-sm focus:ring-0"
+          >
+            <option value="compact">Compact</option>
+            <option value="normal">Normal</option>
+            <option value="tall">Tall</option>
+          </select>
+          <div class="ml-5">
+            <div class="text-sm">Row Height</div>
+            <div class="text-xs text-neutral-300">Height of each player row in the live meter.</div>
           </div>
         </label>
         {#if nehaFeatures.parties}{@render settingOption(
@@ -974,6 +1042,13 @@
           "parriedRate",
           "Skill Parried %",
           "Show the percentage of the skill's direct hits the target parried or blocked",
+          true
+        )}
+        {@render settingOption(
+          "meter",
+          "evadedRate",
+          "Skill Evaded %",
+          "Show the percentage of the skill's hits the target evaded",
           true
         )}
         {@render settingOption(

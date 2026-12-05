@@ -30,6 +30,7 @@ export interface BreakdownBase extends DisplayFlags {
   hits: boolean;
   hpm: boolean;
   parriedRate: boolean;
+  evadedRate: boolean;
   multiRate: boolean;
   extraHits: boolean;
   dot: boolean;
@@ -128,6 +129,19 @@ export interface MeterSettings extends CommonSettings {
   maxRows: number;
   /** Opacity of the live and mini meter windows, 0.2 to 1. */
   opacity: number;
+  rankNumbers: boolean;
+  onlySelf: boolean;
+  firstAtBottom: boolean;
+  /** Opacity of the live meter while clicks pass through it, 0.2 to 1. */
+  lockedOpacity: number;
+  /** Hides the header, boss bar and tabs during a fight until the pointer is over the meter. */
+  focusMode: boolean;
+  /** Only the rows, always. */
+  minimal: boolean;
+  /** Strength of the background behind the rows, 0 to 1; text and bars keep their colour. */
+  background: number;
+  font: "default" | "system" | "mono";
+  barHeight: "compact" | "normal" | "tall";
   breakdown: MeterBreakdown;
 }
 
@@ -247,6 +261,15 @@ export const defaultSettings: AppSettings = {
     fullNumbers: false,
     maxRows: 0,
     opacity: 1,
+    rankNumbers: false,
+    onlySelf: false,
+    firstAtBottom: false,
+    lockedOpacity: 0.7,
+    focusMode: false,
+    minimal: false,
+    background: 1,
+    font: "default",
+    barHeight: "normal",
     positionalDmgPercent: true,
     perfectRate: false,
     doubleRate: false,
@@ -280,6 +303,7 @@ export const defaultSettings: AppSettings = {
       perfectRate: true,
       doubleRate: true,
       parriedRate: true,
+      evadedRate: true,
       multiRate: true,
       extraHits: false,
       dot: true,
@@ -349,6 +373,7 @@ export const defaultSettings: AppSettings = {
       perfectRate: true,
       doubleRate: true,
       parriedRate: true,
+      evadedRate: true,
       multiRate: true,
       extraHits: false,
       dot: true,

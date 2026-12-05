@@ -94,13 +94,28 @@
   }
   let screenshotDiv: HTMLDivElement | undefined = $state();
 
-  let showBoss = $derived(Boolean(enc.encounter?.currentBoss) && settings.app.meter.bossInfo);
+  let hovering = $state(false);
+  // Hover brings the header back, so its menu stays reachable.
+  let hideChrome = $derived(
+    !hovering &&
+      !screenshot.state &&
+      (settings.app.meter.minimal || (settings.app.meter.focusMode && misc.raidInProgress))
+  );
+  let showBoss = $derived(Boolean(enc.encounter?.currentBoss) && settings.app.meter.bossInfo && !hideChrome);
   let showDummyRun = $derived(enc.dummyRun !== undefined || misc.dummyPanel);
 </script>
 
-<div class="h-full" bind:this={screenshotDiv}>
-  <LiveEncounterInfo {enc} {screenshotDiv} />
-  {#if enc.encounter?.currentBoss && settings.app.meter.bossInfo}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="h-full"
+  bind:this={screenshotDiv}
+  onmouseenter={() => (hovering = true)}
+  onmouseleave={() => (hovering = false)}
+>
+  {#if !hideChrome}
+    <LiveEncounterInfo {enc} {screenshotDiv} />
+  {/if}
+  {#if showBoss && enc.encounter?.currentBoss}
     <LiveBossInfo
       boss={enc.encounter.currentBoss}
       stagger={enc.bossStagger}
@@ -114,7 +129,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="{screenshot.state ? 'overflow-visible' : 'overflow-scroll'} select-none"
-    style="height: calc(100% - 1.5rem - 1.75rem{showBoss ? ' - 1.75rem' : ''}{showDummyRun ? ' - 3.25rem' : ''});"
+    style="height: {hideChrome ? (showDummyRun ? 'calc(100% - 3.25rem)' : '100%') : `calc(100% - 1.5rem - 1.75rem${showBoss ? ' - 1.75rem' : ''}${showDummyRun ? ' - 3.25rem' : ''})`};"
     oncontextmenu={handleRightClick}
   >
     {#if gameFlow.missing && !screenshot.state}
@@ -146,5 +161,7 @@
       <LiveDetails />
     {/if}
   </div>
-  <LiveFooter bind:tab />
+  {#if !hideChrome}
+    <LiveFooter bind:tab />
+  {/if}
 </div>

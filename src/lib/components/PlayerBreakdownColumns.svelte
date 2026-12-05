@@ -243,6 +243,17 @@
       valueTooltip: parriedTooltip
     },
 
+    // Evaded %
+    {
+      show(enc) {
+        return enc.encounter.curSettings.breakdown.evadedRate && enc.anyEvaded;
+      },
+      headerText: "EVADE",
+      headerTooltip: "Evaded %: hits the target evaded",
+      value: evadedPct,
+      valueTooltip: evadedTooltip
+    },
+
     // Multi-hit %
     {
       show(enc) {
@@ -506,6 +517,14 @@
 
 {#snippet parriedTooltip(state: SkillState)}
   {@render rateTooltip(state.outcomes?.parried_hits, state.directHits)}
+{/snippet}
+
+{#snippet evadedPct(state: SkillState)}
+  {@render rateValue(state.evadedRate)}
+{/snippet}
+
+{#snippet evadedTooltip(state: SkillState)}
+  {@render rateTooltip(state.outcomes?.evaded_hits, state.directHits)}
 {/snippet}
 
 {#snippet multiPct(state: SkillState)}

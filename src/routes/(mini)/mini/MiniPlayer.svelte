@@ -45,6 +45,9 @@
 <!-- name -->
 <div class="flex items-center justify-center gap-1">
   <img src={getClassIcon(state.entity.classId)} class="size-5 shrink-0" alt={state.entity.class} />
+  {#if settings.app.meter.rankNumbers && enc.playersOnly.indexOf(entity) >= 0}
+    <span class="shrink-0 text-neutral-400">{enc.playersOnly.indexOf(entity) + 1}</span>
+  {/if}
   <p class="truncate">{state.name}</p>
   {#if settings.app.meter.personalBest && entity.name === enc.localPlayer && (enc.personalBest || settings.app.general.miniEdit)}
     <PersonalBestIndicator

@@ -2,6 +2,7 @@ import {
   openMostRecentEncounter,
   resetRequest,
   saveRequest,
+  emitClickthrough,
   setClickthrough,
   toggleMeterPause,
   toggleWindow,
@@ -44,6 +45,7 @@ export const shortcuts: Record<string, Shortcut> = {
     action: async () => {
       await setClickthrough(!misc.clickthrough);
       misc.clickthrough = !misc.clickthrough;
+      await emitClickthrough(misc.clickthrough);
     }
   }
 };

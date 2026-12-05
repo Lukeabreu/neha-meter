@@ -14,7 +14,8 @@
       enc.playersOnly,
       enc.localPlayer,
       settings.app.meter.pinSelf,
-      Math.min(settings.app.meter.maxRows || 8, 8)
+      Math.min(settings.app.meter.maxRows || 8, 8),
+      settings.app.meter.onlySelf
     )
   );
 </script>

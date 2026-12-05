@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { screenshot, settings } from "#lib/stores.svelte.js";
+  import { rowHeight } from "#lib/neha/looks.ts";
   import { meterRows } from "#lib/neha/rows.ts";
   import { EntityType } from "#lib/types.ts";
   import { flip } from "svelte/animate";
@@ -24,12 +25,12 @@
         name: player.name,
         width: enc.playerDamagePercentages[i]
       }));
-      const { pinSelf, maxRows } = settings.app.meter;
+      const { pinSelf, maxRows, onlySelf, firstAtBottom } = settings.app.meter;
       return [
         {
           title: "",
           sortable: true,
-          members: enc.live ? meterRows(members, enc.localPlayer, pinSelf, maxRows) : members
+          members: enc.live ? meterRows(members, enc.localPlayer, pinSelf, maxRows, onlySelf, firstAtBottom) : members
         }
       ];
     }
@@ -110,6 +111,7 @@
           )}
           <tr
             animate:flip={{ duration: 200 }}
+            style={enc.live ? `height: ${rowHeight(settings.app.meter.barHeight)}` : undefined}
             class="h-7 px-2 py-1 {clickable && settings.app.general.underlineHovered ? 'hover:underline' : ''}"
             class:opacity-50={enc.live && settings.app.meter.dimDead && member.entity.isDead}
             onclick={clickable ? () => inspectPlayer(member.entity.name) : null}

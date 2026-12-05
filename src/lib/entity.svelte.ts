@@ -203,6 +203,7 @@ export class EntityState {
   perfectRate = $derived(outcomeRate(this.outcomes?.perfect_hits, this.entity.skillStats.hits, this.outcomes));
   doubleRate = $derived(outcomeRate(this.outcomes?.double_hits, this.entity.skillStats.hits, this.outcomes));
   parriedRate = $derived(outcomeRate(this.outcomes?.parried_hits, this.entity.skillStats.hits, this.outcomes));
+  evadedRate = $derived(outcomeRate(this.outcomes?.evaded_hits, this.entity.skillStats.hits, this.outcomes));
   multiRate = $derived(outcomeRate(this.outcomes?.multi_hits, this.entity.skillStats.hits, this.outcomes));
 
   healing = $derived(this.entity.neha?.healing ?? 0);
@@ -372,6 +373,7 @@ export class EntityState {
   anyPerfect = $derived(this.anySkillOutcome("perfect_hits"));
   anyDouble = $derived(this.anySkillOutcome("double_hits"));
   anyParried = $derived(this.anySkillOutcome("parried_hits"));
+  anyEvaded = $derived(this.anySkillOutcome("evaded_hits"));
   anyMulti = $derived(this.anySkillOutcome("multi_hits"));
   anyExtraHits = $derived(this.anySkillOutcome("extra_hits"));
   anyDot = $derived(this.anySkillOutcome("dot_hits") || this.anySkillOutcome("dot_damage"));

@@ -72,6 +72,12 @@ export const toggleEncounterFavorite = (id: number): Promise<boolean> =>
 
 export const setClickthrough = (set: boolean): Promise<void> => invoke("set_clickthrough", { set });
 
+// The shortcut that locks the meter runs in the logs window; the meter learns of it here.
+export const emitClickthrough = (set: boolean): Promise<void> => emit("clickthrough-changed", set);
+
+export const onClickthrough = (handler: (set: boolean) => void) =>
+  listen<boolean>("clickthrough-changed", (event) => handler(event.payload));
+
 export const saveSettings = (_settings: AppSettings): Promise<void> => Promise.resolve();
 
 // localStorage is the source of truth here; a non-null answer would make the app layout
