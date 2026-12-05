@@ -26,6 +26,7 @@ import IconScreenshare from "~icons/lucide/screen-share";
 import IconScreenshareOff from "~icons/lucide/screen-share-off";
 import IconSettings from "~icons/lucide/settings";
 import IconStar from "~icons/lucide/star";
+import IconSwords from "~icons/lucide/swords";
 import IconTriangleAlert from "~icons/lucide/triangle-alert";
 import IconTrash from "~icons/lucide/trash2";
 import IconUndo from "~icons/lucide/undo";
@@ -65,6 +66,7 @@ export {
   IconSettings,
   IconStar,
   IconTrash,
+  IconSwords,
   IconTriangleAlert,
   IconUndo,
   IconX

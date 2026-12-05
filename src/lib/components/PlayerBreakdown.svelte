@@ -3,7 +3,7 @@
   import QuickTooltip from "#lib/components/QuickTooltip.svelte";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { EntityState } from "#lib/entity.svelte.js";
-  import { IconExternalLink, IconFileClock } from "#lib/icons.ts";
+  import { IconExternalLink } from "#lib/icons.ts";
   import { settings } from "#lib/stores.svelte.js";
   import { EntityType, type Entity } from "#lib/types.ts";
   import {
@@ -17,6 +17,7 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { flip } from "svelte/animate";
 
+  import CombatPower from "./CombatPower.svelte";
   import { skillInterruptsTooltip, unbuffedDamageTooltip, unbuffedDpsTooltip } from "./DamageMeterColumns.svelte";
   import PlayerBreakdownHeader from "./PlayerBreakdownHeader.svelte";
   import PlayerBreakdownRow from "./PlayerBreakdownRow.svelte";
@@ -58,6 +59,7 @@
           <div class="truncate">
             <ArkPassiveTooltip state={entityState} />
           </div>
+          <CombatPower {entity} compact />
           {#if nehaFeatures.characterProfiles && isNameValid(entityState.entity.name) && entityState.entity.entityType === EntityType.PLAYER}
             <button
               class="shrink-0"
@@ -68,18 +70,6 @@
               }}
             >
               <IconExternalLink class="size-3" />
-            </button>
-          {/if}
-          {#if entityState.entity.loadoutHash}
-            <button
-              class="shrink-0 tracking-tighter hover:underline"
-              title="View Loadout Snapshot"
-              onclick={(e) => {
-                e.stopPropagation();
-                openUrl(LOA_BIBLE_URL + `/character/snapshot/${entityState.entity.loadoutHash}`);
-              }}
-            >
-              <IconFileClock class="size-3" />
             </button>
           {/if}
         </div>
