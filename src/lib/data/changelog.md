@@ -21,6 +21,8 @@
 
 - the settings page no longer offers options that could do nothing in AION 2: nDMG, rDMG, nDPS, rDPS, uDMG, uDPS, Contribution %, rCon%, Incapacitated Time, Counters, Skill Interrupts, the adjusted crit rate, the party splits, the buff options and the Buffs tab, the boss HP bar count, Start with Windows, Hide Logo in Screenshot, Auto Port Selection, Experimental Features, background blur, Hide Meter on Launch and Hide Logs on Launch; they come back when the meter has the data or the command behind them
 - Auto Show/Hide waited the Hide Delay in milliseconds instead of seconds in the live meter, so it hid the meter at once
+- Auto Show/Hide never hid the live meter after a fight: it waited for the meter to hold no fight at all, which never happens. It now hides it the Hide Delay after the fight ends, as the mini meter does
+- Locked Opacity did not apply when Clickthrough was turned on from the meter's menu
 - turning Always on Top off now lasts after a restart
 - the mini meter's Boss HP option is named for what it does: show the boss's name and health
 

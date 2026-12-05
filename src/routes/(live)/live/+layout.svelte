@@ -19,7 +19,12 @@
 </script>
 
 <Toaster />
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- The tray turns click-through off without telling the meter; a pointer reaching it proves it is off. -->
 <div
+  onpointermove={() => {
+    if (misc.clickthrough) misc.clickthrough = false;
+  }}
   class="live-meter h-screen min-h-screen overflow-hidden"
   style="background-color: rgb(23 23 23 / {(settings.app.general.transparent ? 0.25 : 0.95) *
     settings.app.meter.background}); opacity: {settings.app.meter.opacity *

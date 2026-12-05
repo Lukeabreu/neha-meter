@@ -262,7 +262,10 @@
       <button
         use:melt={$item}
         class="group flex items-center justify-between gap-2"
-        onclick={() => appWindow.setIgnoreCursorEvents(true)}
+        onclick={async () => {
+          await appWindow.setIgnoreCursorEvents(true);
+          misc.clickthrough = true;
+        }}
       >
         <p class="group-hover:text-accent-500/80">Clickthrough</p>
         <IconPointer class="size-5 group-hover:text-accent-500/80" />

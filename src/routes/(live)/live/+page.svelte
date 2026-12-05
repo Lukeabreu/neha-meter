@@ -219,8 +219,9 @@
         appWindow.show();
       } else {
         // hide with delay
+        // The backend always sends an encounter, an empty one after a reset, so a missing one never comes.
         hideTimeout = setTimeout(() => {
-          if (!enc.encounter) {
+          if (!misc.raidInProgress || !enc.encounter?.currentBossName) {
             appWindow.hide();
           }
         }, settings.app.general.autoHideDelay * 1000);
