@@ -214,6 +214,8 @@ export class EntityState {
   });
 
   incapacitatedTimeMs = $derived.by(() => {
+    const controlMs = this.entity.neha?.controlMs;
+    if (controlMs != null) return { total: controlMs, knockDown: 0, paralysis: 0, cc: 0, grab: 0 };
     const events = this.entity.damageStats.incapacitations;
     return {
       total: this.computeIncapacitatedTime(events),
@@ -402,8 +404,16 @@ export class EntityState {
     if (partyTotalDmg === 0) return 0;
     return ((partyTotalDmg - partyTotalUnbuffed) / partyTotalDmg) * 100;
   });
+  /** Credited more to others than others' effects added to them, so rCon% is their share of the party's damage. */
+  rdpsGiver = $derived(
+    this.isSupport || this.entity.damageStats.rdpsDamageGiven > this.entity.damageStats.rdpsDamageReceived
+  );
+  /** Damage dealt under others' effects of no confirmed value, which nDPS and rDPS leave uncredited. */
+  assistedReceived = $derived(this.entity.neha?.rdps?.unvaluedDamage ?? 0);
+  /** Others' damage dealt under this player's effects of no confirmed value, which rDPS leaves uncredited. */
+  assistedGiven = $derived(this.entity.neha?.rdps?.unvaluedGiven ?? 0);
   rdpsContribPercent = $derived.by(() => {
-    if (this.isSupport) {
+    if (this.rdpsGiver) {
       const partyTotalDmg = getContributionScopeDpsPlayers(this.encounter, this.entity.name).reduce(
         (acc, player) => acc + player.damageStats.damageDealt,
         0
@@ -415,7 +425,7 @@ export class EntityState {
     return (this.entity.damageStats.rdpsDamageReceived / this.damageDealt) * 100;
   });
   rdpsContribDamage = $derived.by(() =>
-    this.isSupport ? this.entity.damageStats.rdpsDamageGiven : this.entity.damageStats.rdpsDamageReceived
+    this.rdpsGiver ? this.entity.damageStats.rdpsDamageGiven : this.entity.damageStats.rdpsDamageReceived
   );
   darkGrenadeDamageReceived = $derived.by(() => {
     const split = this.encounter.contributionSplitByName.get(this.entity.name);

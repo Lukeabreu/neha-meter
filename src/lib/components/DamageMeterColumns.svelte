@@ -56,7 +56,7 @@
         return enc.anyPlayerIncapacitated;
       },
       headerText: "INCAP",
-      headerTooltip: "Time spent in the air, on the floor, paralyzed, grabbed, or affected by crowd control effects.",
+      headerTooltip: "Time under control: stunned, knocked down, airborne, pulled, rooted and the like. Overlaps count once.",
       value: incap,
       valueTooltip: incapTooltip
     },
@@ -105,7 +105,7 @@
         return enc.anyRdpsContributions;
       },
       headerText: "nDMG",
-      headerTooltip: "Neutral Damage (self damage with incoming buffs removed)",
+      headerTooltip: "Damage without what other players' effects added to it",
       value: ndmg,
       valueTooltip: ndmgTooltip,
       width: "w-15"
@@ -118,7 +118,8 @@
         return enc.anyRdpsContributions;
       },
       headerText: "rDMG",
-      headerTooltip: "Raid Damage (self damage + damage given to others from synergies and buffs)",
+      headerTooltip:
+        "Damage with effects credited to whoever cast them: own damage, minus what others' effects added to it, plus what this player's effects added to others",
       value: rdmg,
       valueTooltip: rdmgTooltip,
       width: "w-15"
@@ -143,7 +144,7 @@
         return enc.anyRdpsContributions;
       },
       headerText: "nDPS",
-      headerTooltip: "Neutral Damage per second (self damage with incoming buffs removed)",
+      headerTooltip: "nDMG per second: damage without what other players' effects added to it",
       value: ndps,
       valueTooltip: ndpsTooltip,
       width: "w-14"
@@ -156,7 +157,8 @@
         return enc.anyRdpsContributions;
       },
       headerText: "rDPS",
-      headerTooltip: "Raid Damage per second (self damage + damage given to others from synergies and buffs)",
+      headerTooltip:
+        "rDMG per second: effects credited to whoever cast them. Buff credit only moves damage between players, so the party total does not change",
       value: rdps,
       valueTooltip: rdpsTooltip,
       width: "w-14"
@@ -206,7 +208,8 @@
         return enc.anyRdpsContributions;
       },
       headerText: "rCon%",
-      headerTooltip: "Contribution % from all party members' buffs and synergies",
+      headerTooltip:
+        "For a player whose effects added more to others than they got: the share of the party's damage those effects added. For the others: the share of their damage that others' effects added",
       value: rdpsContribPct,
       valueTooltip: rdpsContribTooltip,
       width: "w-14"
@@ -377,6 +380,14 @@
 {#snippet incapTooltip(state: EntityState)}
   {#if state.entity.entityType === EntityType.ESTHER}
     N/A
+  {:else if state.entity.neha?.controls}
+    <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
+      {#each state.entity.neha.controls as control (`${control.id}-${control.by}`)}
+        <span>{control.name}{control.by ? ` by ${control.by}` : ""}: {(control.time_ms / 1000).toFixed(1)}s</span>
+      {:else}
+        <span>Not under control</span>
+      {/each}
+    </div>
   {:else}
     {@const { knockDown, paralysis, cc, grab } = state.incapacitatedTimeMs}
     <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
@@ -396,20 +407,39 @@
   {state.damageDealt.toLocaleString()}
 {/snippet}
 
+{#snippet assistedMark(amount: number)}
+  {#if amount > 0}<span class="text-neutral-400">*</span>{/if}
+{/snippet}
+
+{#snippet assistedNote(amount: number, whose: string)}
+  {#if amount > 0}
+    <span class="text-neutral-400">
+      * {abbreviateNumber(amount, 2)} dealt under {whose} effects with no confirmed value yet: counted as assisted, not credited
+    </span>
+  {/if}
+{/snippet}
+
 {#snippet ndmg(state: EntityState)}
-  {@render damageValue(state.ndmgString)}
+  {@render damageValue(state.ndmgString)}{@render assistedMark(state.assistedReceived)}
 {/snippet}
 
 {#snippet ndmgTooltip(state: EntityState)}
-  {state.baseDamage.toLocaleString()}
+  <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
+    <span>{state.baseDamage.toLocaleString()}</span>
+    {@render assistedNote(state.assistedReceived, "others'")}
+  </div>
 {/snippet}
 
 {#snippet rdmg(state: EntityState)}
-  {@render damageValue(state.rdmgString)}
+  {@render damageValue(state.rdmgString)}{@render assistedMark(state.assistedReceived + state.assistedGiven)}
 {/snippet}
 
 {#snippet rdmgTooltip(state: EntityState)}
-  {state.rdamage.toLocaleString()}
+  <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
+    <span>{state.rdamage.toLocaleString()}</span>
+    {@render assistedNote(state.assistedReceived, "others'")}
+    {@render assistedNote(state.assistedGiven, "this player's")}
+  </div>
 {/snippet}
 
 {#snippet dps(state: EntityState)}
@@ -421,25 +451,30 @@
 {/snippet}
 
 {#snippet ndps(state: EntityState)}
-  {@render damageValue(state.ndpsString)}
+  {@render damageValue(state.ndpsString)}{@render assistedMark(state.assistedReceived)}
 {/snippet}
 
 {#snippet ndpsTooltip(state: EntityState)}
   <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
     <span>nDPS: {state.ndps.toLocaleString()}</span>
-    <span>Self DMG: {abbreviateNumber(state.baseDamage, 2)}</span>
+    <span>Own damage: {abbreviateNumber(state.baseDamage, 2)}</span>
+    <span>From others' effects: {abbreviateNumber(state.entity.damageStats.rdpsDamageReceived, 2)}</span>
+    {@render assistedNote(state.assistedReceived, "others'")}
   </div>
 {/snippet}
 
 {#snippet rdps(state: EntityState)}
-  {@render damageValue(state.rdpsString)}
+  {@render damageValue(state.rdpsString)}{@render assistedMark(state.assistedReceived + state.assistedGiven)}
 {/snippet}
 
 {#snippet rdpsTooltip(state: EntityState)}
   <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
     <span>rDPS: {state.rdps.toLocaleString()}</span>
-    <span>Self DMG: {abbreviateNumber(state.baseDamage, 2)}</span>
-    <span>Outgoing: {abbreviateNumber(state.entity.damageStats.rdpsDamageGiven, 2)}</span>
+    <span>Own damage: {abbreviateNumber(state.baseDamage, 2)}</span>
+    <span>To others: +{abbreviateNumber(state.entity.damageStats.rdpsDamageGiven, 2)}</span>
+    <span>From others: −{abbreviateNumber(state.entity.damageStats.rdpsDamageReceived, 2)}</span>
+    {@render assistedNote(state.assistedReceived, "others'")}
+    {@render assistedNote(state.assistedGiven, "this player's")}
   </div>
 {/snippet}
 
@@ -628,7 +663,9 @@
 
 {#snippet rdpsContribPct(state: EntityState)}
   {#if state.rdpsContribDamage > 0}
-    {@render percentValue(customRound(state.rdpsContribPercent))}
+    {@render percentValue(customRound(state.rdpsContribPercent))}{@render assistedMark(
+      state.rdpsGiver ? state.assistedGiven : state.assistedReceived
+    )}
   {:else}
     -
   {/if}
@@ -637,48 +674,22 @@
 {#snippet rdpsContribTooltip(state: EntityState)}
   {#if state.rdpsContribDamage > 0}
     <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
-      {#if state.isSupport}
+      {#if state.rdpsGiver}
         <div>
-          The support contributed {customRound(state.rdpsContribPercent)}% damage to the party
+          Effects of this player added {customRound(state.rdpsContribPercent)}% of the party's damage
         </div>
         <div>
           Given: {abbreviateNumber(state.entity.damageStats.rdpsDamageGiven, 2)}
         </div>
+        {@render assistedNote(state.assistedGiven, "this player's")}
       {:else}
-        {#if state.damageDealt > 0}
-          {@const dpsContrib =
-            state.entity.damageStats.rdpsDamageReceived -
-            state.entity.damageStats.rdpsDamageReceivedSupport -
-            (state.entity.damageStats.rdpsDamageReceivedNpc ?? 0) -
-            state.darkGrenadeDamageReceived -
-            state.atropineDamageReceived}
-          {#if state.entity.damageStats.rdpsDamageReceivedSupport > 0}
-            <div>
-              Support Contribution: {customRound(
-                (state.entity.damageStats.rdpsDamageReceivedSupport / state.damageDealt) * 100
-              )}%
-            </div>
-          {/if}
-          {#if dpsContrib > 0}
-            <div>DPS Contribution: {customRound((dpsContrib / state.damageDealt) * 100)}%</div>
-          {/if}
-          {#if state.darkGrenadeDamageReceived > 0}
-            <div>Dark Contribution: {customRound((state.darkGrenadeDamageReceived / state.damageDealt) * 100)}%</div>
-          {/if}
-          {#if state.atropineDamageReceived > 0}
-            <div>Atropine Contribution: {customRound((state.atropineDamageReceived / state.damageDealt) * 100)}%</div>
-          {/if}
-          {#if (state.entity.damageStats.rdpsDamageReceivedNpc ?? 0) > 0}
-            <div>
-              NPC Contribution: {customRound(
-                ((state.entity.damageStats.rdpsDamageReceivedNpc ?? 0) / state.damageDealt) * 100
-              )}%
-            </div>
-          {/if}
-        {/if}
+        <div>
+          Others' effects added {customRound(state.rdpsContribPercent)}% of this player's damage
+        </div>
         <div>
           Received: {abbreviateNumber(state.entity.damageStats.rdpsDamageReceived, 2)}
         </div>
+        {@render assistedNote(state.assistedReceived, "others'")}
       {/if}
     </div>
   {:else}

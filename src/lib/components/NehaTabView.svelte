@@ -48,7 +48,7 @@
                 : ''}"
               onclick={() => row.inspect && inspect?.(row.inspect)}
             >
-              <td class="truncate px-2">
+              <td class="truncate px-2" title={row.labelTitle}>
                 {row.label}
                 {#if row.sub}
                   <span class="text-xxs text-neutral-400">{row.sub}</span>
