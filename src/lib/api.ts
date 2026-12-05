@@ -19,6 +19,7 @@ import type {
   ZoneChangeEvent
 } from "./types";
 import { toUpstreamEncounter } from "./neha/adapter";
+import { nehaFeatures } from "./neha/features";
 import type { NehaSnapshot } from "./neha/types";
 
 export const BETA_MODAL_KEY = "betaPopupShown";
@@ -42,7 +43,8 @@ export const setMeterMode = (mini: boolean): Promise<void> => invoke("set_meter_
 
 export const openMostRecentEncounter = (): Promise<void> => invoke("open_url", { url: "logs" });
 
-export const checkStartOnBoot = (): Promise<boolean> => invoke("check_start_on_boot");
+export const checkStartOnBoot = (): Promise<boolean> =>
+  nehaFeatures.startOnBoot ? invoke("check_start_on_boot") : Promise.resolve(false);
 
 export const checkLoaRunning = (): Promise<boolean> => invoke("check_loa_running");
 
@@ -60,7 +62,8 @@ export const getDbInfo = (minDuration: number): Promise<EncounterDbInfo> => invo
 
 export const openDbPath = (): Promise<void> => invoke("open_db_path");
 
-export const setStartOnBoot = (set: boolean): Promise<void> => invoke("set_start_on_boot", { set });
+export const setStartOnBoot = (set: boolean): Promise<void> =>
+  nehaFeatures.startOnBoot ? invoke("set_start_on_boot", { set }) : Promise.resolve();
 
 export const setAlwaysOnTop = (enabled: boolean): Promise<void> => {
   if (enabled) {
@@ -171,7 +174,7 @@ export interface PersonalBestCriteria {
 }
 
 export const getPersonalBest = (criteria: PersonalBestCriteria): Promise<PersonalBest | null> =>
-  invoke("get_personal_best", { criteria });
+  nehaFeatures.personalBest ? invoke("get_personal_best", { criteria }) : Promise.resolve(null);
 
 export interface SyncArgs {
   encounter: number;
@@ -225,6 +228,10 @@ export const deleteEncounters = (args: DeleteEncountersArgs): Promise<void> => {
 export const deleteEncounter = (id: string): Promise<void> => invoke("delete_encounter", { id });
 
 export const setBlur = (enabled: boolean): Promise<void> => {
+  if (!nehaFeatures.windowBlur) {
+    return Promise.resolve();
+  }
+
   if (enabled) {
     return invoke("enable_blur");
   }
