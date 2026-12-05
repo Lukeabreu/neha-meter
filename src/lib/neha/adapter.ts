@@ -7,7 +7,14 @@ import {
 } from "#lib/types.ts";
 import { unknownAion2Class } from "./classes";
 import { skillIconFile } from "./skillIcons";
-import type { NehaBoss, NehaHitOutcomes, NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
+import type {
+  NehaBoss,
+  NehaHitOutcomes,
+  NehaPlayerSnapshot,
+  NehaSavedFight,
+  NehaSkillSnapshot,
+  NehaSnapshot
+} from "./types";
 
 const outcomeKeys = [
   "perfect_hits",
@@ -223,6 +230,7 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
     cleared: snapshot.cleared,
     bossOnlyDamage: true,
     neha: {
+      origin: snapshot.origin,
       ended: snapshot.ended,
       dummy: snapshot.dummy ?? false,
       bossPace: snapshot.boss_pace ?? null,
@@ -231,6 +239,32 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
       capture: snapshot.capture ?? null,
       map: snapshot.map ?? null,
       dummyRun: snapshot.dummy_run ?? null
+    }
+  };
+}
+
+/** A stored fight as the encounter the log tables read; what the store says wins over its snapshot. */
+export function toSavedEncounter(saved: NehaSavedFight): Encounter {
+  const encounter = toUpstreamEncounter(saved.snapshot);
+  const fightStart = saved.fightStart ?? encounter.fightStart;
+  const duration = saved.duration ?? encounter.duration;
+  return {
+    ...encounter,
+    fightStart,
+    duration,
+    lastCombatPacket: fightStart + duration,
+    favorite: saved.favorite ?? false,
+    cleared: saved.cleared ?? encounter.cleared,
+    bossOnlyDamage: saved.bossOnlyDamage ?? encounter.bossOnlyDamage,
+    neha: {
+      ...encounter.neha!,
+      ended: true,
+      dummy: saved.dummy ?? encounter.neha!.dummy,
+      // A run that is over has no pace or countdown left to show.
+      bossPace: null,
+      timeToKillMs: null,
+      enrage: null,
+      bossHpPct: saved.bossHpPct ?? null
     }
   };
 }

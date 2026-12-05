@@ -132,7 +132,13 @@ export interface NehaDummyRun {
   /** The runs this one is compared with, as they stood before it. */
   best_dps: number | null;
   last_dps: number | null;
+  /** Why a cancelled run was cancelled; older backends do not say. */
+  cancel_reason?: NehaDummyCancelReason | null;
+  /** False when the run is not kept: the character is not known yet, or the meter is replaying or in demo mode. */
+  stored?: boolean;
 }
+
+export type NehaDummyCancelReason = "idle" | "too_short" | "map_change" | "turned_off";
 
 export type NehaDummyLength = 60 | 120 | 180 | 300 | null;
 
@@ -171,4 +177,23 @@ export interface NehaSnapshot {
   dummy_run?: NehaDummyRun | null;
   capture?: NehaCapture | null;
   map?: NehaMap | null;
+}
+
+/** A finished fight as the backend stored it; snapshot is the last one of the fight. */
+export interface NehaSavedFight {
+  id: number;
+  favorite: boolean;
+  cleared: boolean;
+  fightStart: number;
+  duration: number;
+  /** Health the boss had left, 0 to 100, on a fight that did not end in a kill. */
+  bossHpPct?: number | null;
+  dummy?: boolean;
+  bossOnlyDamage?: boolean;
+  snapshot: NehaSnapshot;
+}
+
+/** The part of the capture report the meter reads; null when nothing is captured (replay, demo). */
+export interface NehaCaptureDiagnostics {
+  flows?: { status?: string }[];
 }

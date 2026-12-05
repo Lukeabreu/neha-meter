@@ -7,7 +7,9 @@
   import PlayerBreakdown from "#lib/components/PlayerBreakdown.svelte";
   import { addToast } from "#lib/components/Toaster.svelte";
   import type { EncounterState } from "#lib/encounter.svelte.js";
-  import { misc, nineveh, screenshot, settings } from "#lib/stores.svelte.js";
+  import { noGameConnectionText, noGameConnectionTitle } from "#lib/neha/capture.ts";
+  import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
+  import { misc, screenshot, settings } from "#lib/stores.svelte.js";
   import { MeterState, MeterTab } from "#lib/types.ts";
   import { isNameValid } from "#lib/utils.ts";
   import { missingInfo } from "#lib/utils/toasts.ts";
@@ -107,19 +109,7 @@
     />
   {/if}
   {#if showDummyRun}
-    <LiveDummyRun run={enc.dummyRun} />
-  {/if}
-  {#if !nineveh.connections.length}
-    <div
-      class="absolute top-7 right-0 left-0 flex flex-col gap-1 bg-black/70 p-2 pt-7 text-red-500"
-      style="height: calc(100% - 1.5rem - 1.75rem)"
-    >
-      <div>Warning: No active game connections.</div>
-      <div>
-        If you're already in game, please go back to the <span class="font-bold">Server Select</span> screen (NOT character
-        select) and re-enter the game.
-      </div>
-    </div>
+    <LiveDummyRun run={enc.dummyRun} origin={enc.encounter?.neha?.origin} />
   {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -127,6 +117,13 @@
     style="height: calc(100% - 1.5rem - 1.75rem{showBoss ? ' - 1.75rem' : ''}{showDummyRun ? ' - 3.25rem' : ''});"
     oncontextmenu={handleRightClick}
   >
+    {#if gameFlow.missing && !screenshot.state}
+      <!-- In the flow of the list, above the rows, so it pushes them down and never lies on one. -->
+      <div class="bg-black/50 px-2 py-1 text-xs text-red-400" role="status" data-testid="no-game-connection">
+        <span class="font-medium">{noGameConnectionTitle}</span>
+        {noGameConnectionText}
+      </div>
+    {/if}
     {#if tab === MeterTab.DAMAGE}
       {#if meterState === MeterState.PARTY}
         <DamageMeterPartySplit {enc} {inspectPlayer} />

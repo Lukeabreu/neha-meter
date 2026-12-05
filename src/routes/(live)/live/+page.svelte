@@ -14,13 +14,12 @@
     onToggleMeterPause,
     onPhaseTransition,
     onAdmin,
-    onBannedEvent,
-    onNinevehUpdate,
-    ninevehStateRequest
+    onBannedEvent
   } from "#lib/api.ts";
   import { addToast, removeToast } from "#lib/components/Toaster.svelte";
   import { EncounterState } from "#lib/encounter.svelte.ts";
-  import { misc, nineveh, settings } from "#lib/stores.svelte.ts";
+  import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
+  import { misc, settings } from "#lib/stores.svelte.ts";
   import { trackPersonalBest } from "#lib/utils/personalBest.svelte.ts";
   import {
     adminAlert,
@@ -68,10 +67,12 @@
       if (disposed) unsub();
       else unsubscribe = unsub;
     });
+    const stopGameFlow = gameFlow.watch();
 
     return () => {
       disposed = true;
       unsubscribe?.();
+      stopGameFlow();
       clearInterval(interval);
       for (const id of pendingTimeouts) clearTimeout(id);
       pendingTimeouts = [];
@@ -110,7 +111,6 @@
       misc.raidInProgress = false;
       misc.missingInfo = false;
       if (!event.payload) {
-        ninevehStateRequest();
         addToast(zoneChange);
         if (bannedToastId) {
           removeToast(bannedToastId);
@@ -189,24 +189,12 @@
     });
     handles.push(handle);
 
-    handle = await onNinevehUpdate((event) => {
-      nineveh.connections = event.payload;
-    });
-    handles.push(handle);
-
     return () => {
       for (const unlisten of handles) {
         unlisten();
       }
     };
   }
-
-  $effect(() => {
-    if (nineveh.connections.length === 0) {
-      const id = setInterval(() => ninevehStateRequest(), 3000);
-      return () => clearInterval(id);
-    }
-  });
 
   $effect(() => {
     if (enc.encounter && enc.encounter.fightStart) {

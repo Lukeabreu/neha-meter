@@ -148,7 +148,7 @@ export const liveServerListening: AddToastProps<ToastData> = {
 export const missingInfo: AddToastProps<ToastData> = {
   data: {
     title: "",
-    description: "Invalid Data. please go to character select",
+    description: "Your character is not known yet. The meter finds out at the next map load.",
     color: error
   },
   closeDelay: 10000 // 10 seconds

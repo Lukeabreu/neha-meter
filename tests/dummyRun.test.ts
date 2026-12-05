@@ -89,7 +89,8 @@ test("a running run shows its time against the length, the bar and the pace", ()
     previous: null,
     newBest: false,
     tag: { text: "Clean run", tooltip: cleanRunTooltip, clean: true },
-    notice: null
+    notice: null,
+    unsaved: null
   });
 });
 
@@ -102,7 +103,8 @@ test("a finished run that is a new best shows the mark and both changes", () => 
     previous: { text: "+5.5% vs previous", short: "+5.5% prev", tone: "ahead" },
     newBest: true,
     tag: { text: "Clean run", tooltip: cleanRunTooltip, clean: true },
-    notice: null
+    notice: null,
+    unsaved: null
   });
 });
 
@@ -124,7 +126,8 @@ test("a cancelled run says why and compares with nothing", () => {
     previous: null,
     newBest: false,
     tag: null,
-    notice: "Run cancelled: the hits stopped before the time was up."
+    notice: "Run cancelled: the hits stopped before the time was up.",
+    unsaved: null
   });
 });
 
@@ -163,3 +166,35 @@ test("clock, percent and length texts", () => {
   assert.equal(runLengthLabel(300), "5 min");
   assert.equal(runLengthLabel(null), "No limit");
 });
+
+test("a cancelled run says the reason the backend gives", () => {
+  const cancelled = (changes: Partial<NehaDummyRun>) =>
+    dummyRunView(run({ state: "cancelled", elapsed_s: 47.7, left_s: 12.3, ...changes })).notice;
+  assert.equal(cancelled({ cancel_reason: "idle" }), "Run cancelled: the hits stopped before the time was up.");
+  assert.equal(cancelled({ cancel_reason: "too_short" }), "Run cancelled: it was over in less than 10 seconds.");
+  assert.equal(cancelled({ cancel_reason: "map_change" }), "Run cancelled: you left the map.");
+  assert.equal(cancelled({ cancel_reason: "turned_off" }), "Run cancelled: Scarecrow runs were turned off.");
+});
+
+test("without a reason the cancelled text still follows the run length", () => {
+  const timed = dummyRunView(run({ state: "cancelled", cancel_reason: null }));
+  assert.equal(timed.notice, "Run cancelled: the hits stopped before the time was up.");
+  const open = dummyRunView(run({ state: "cancelled", length_s: null, left_s: null }));
+  assert.equal(open.notice, "Run cancelled: it was over in less than 10 seconds.");
+});
+
+test("a run that is not kept says so and why", () => {
+  const finished = run({ state: "finished", elapsed_s: 60, left_s: 0, stored: false });
+  assert.equal(
+    dummyRunView(finished, "live").unsaved,
+    "Not saved: your character is not known yet. It is known after the next map load."
+  );
+  assert.equal(dummyRunView(finished, "replay").unsaved, "Not saved: the meter is replaying a recording.");
+  assert.equal(dummyRunView(finished, "demo").unsaved, "Not saved: the meter is in demo mode.");
+});
+
+test("a kept run, or a backend that does not say, shows no such note", () => {
+  assert.equal(dummyRunView(run({ state: "finished", stored: true }), "live").unsaved, null);
+  assert.equal(dummyRunView(run({ state: "finished" }), "live").unsaved, null);
+});
+

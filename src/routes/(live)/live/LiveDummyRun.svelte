@@ -3,15 +3,15 @@
   import { IconStar } from "#lib/icons.ts";
   import { dummyRuns } from "#lib/neha/dummy.svelte.ts";
   import { dummyRunView, runLengthLabel, type DummyTone } from "#lib/neha/dummyRun.ts";
-  import type { NehaDummyRun } from "#lib/neha/types.ts";
+  import type { NehaDummyRun, NehaSnapshot } from "#lib/neha/types.ts";
   import { settings } from "#lib/stores.svelte.ts";
   import { EasedNumber } from "#lib/utils/eased.svelte.ts";
   import { abbreviateNumber } from "#lib/utils.ts";
   import { onMount, untrack } from "svelte";
 
-  let { run }: { run?: NehaDummyRun } = $props();
+  let { run, origin }: { run?: NehaDummyRun; origin?: NehaSnapshot["origin"] } = $props();
 
-  const view = $derived(run ? dummyRunView(run) : undefined);
+  const view = $derived(run ? dummyRunView(run, origin) : undefined);
   const running = $derived(run?.state === "running");
   const shownDps = new EasedNumber(
     () => run?.dps ?? 0,
@@ -156,7 +156,11 @@
       />
     </QuickTooltip>
     <div class="ml-auto min-w-0 truncate text-neutral-400">
-      {#if view?.previous}
+      {#if view?.unsaved}
+        <QuickTooltip tooltip={view.unsaved} class="truncate text-amber-300">
+          {view.unsaved}
+        </QuickTooltip>
+      {:else if view?.previous}
         <QuickTooltip tooltip="Against your previous run: {exact(run?.last_dps)}" class={toneClass[view.previous.tone]}>
           {view.previous.text}
         </QuickTooltip>

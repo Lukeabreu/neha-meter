@@ -2,13 +2,13 @@
   import BossOnlyDamage from "#lib/components/BossOnlyDamage.svelte";
   import { difficultyColor, middot } from "#lib/components/Snippets.svelte";
   import { raidGates } from "#lib/constants/encounters.ts";
+  import { fightResult } from "#lib/neha/fights.ts";
   import { screenshot, settings } from "#lib/stores.svelte.js";
   import type { Encounter } from "#lib/types.ts";
   import {
     abbreviateNumber,
     formatTimestampDate,
     formatTimestampTime,
-    getBossHpBars,
     timestampToMinutesAndSeconds
   } from "#lib/utils.ts";
   import { getVersion } from "@tauri-apps/api/app";
@@ -17,13 +17,13 @@
 
   let raidGate = $derived(raidGates[encounter.currentBossName]);
 
-  let bossHpBars = $derived.by(() => {
-    let boss = encounter.entities[encounter.currentBossName];
-    if (boss) {
-      return Math.ceil((boss.currentHp / boss.maxHp) * getBossHpBars(boss));
-    }
-    return undefined;
-  });
+  let result = $derived(
+    fightResult({
+      cleared: encounter.cleared,
+      dummy: encounter.neha?.dummy,
+      bossHpPct: encounter.neha?.bossHpPct
+    })
+  );
 
   let intermissionDuration = $derived(
     (encounter.encounterDamageStats.misc?.intermissionEnd ?? 0) -
@@ -37,8 +37,8 @@
       {#if encounter.cleared}
         <p class="shrink-0 text-lime-400">[Cleared]</p>
       {/if}
-      {#if !encounter.cleared && bossHpBars}
-        <p class="shrink-0 text-neutral-400">[Wipe - {bossHpBars}x]</p>
+      {#if result?.kind === "wipe"}
+        <p class="shrink-0 text-neutral-400">[{result.label}]</p>
       {/if}
       {#if encounter.bossOnlyDamage}
         <BossOnlyDamage />

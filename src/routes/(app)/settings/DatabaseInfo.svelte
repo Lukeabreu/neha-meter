@@ -215,7 +215,9 @@
       <div class="flex items-center justify-between gap-4 py-2.5">
         <div>
           <div>Uncleared encounters</div>
-          <div class="text-xs text-neutral-400">Remove wipes while keeping cleared encounters.</div>
+          <div class="text-xs text-neutral-400">
+            Remove wipes while keeping cleared encounters. Training Scarecrow runs are left alone.
+          </div>
         </div>
         <button
           class="shrink-0 rounded-md bg-red-800 px-3 py-1.5 hover:bg-red-800/80 disabled:cursor-not-allowed disabled:opacity-50"

@@ -11,16 +11,23 @@ import type {
   EncounterEvent,
   EncountersOverview,
   IdentityEvent,
-  NinevehEvent,
   PersonalBest,
   RaidProgressionRange,
   RaidProgressionStatistics,
   PartyEvent,
   ZoneChangeEvent
 } from "./types";
-import { toUpstreamEncounter } from "./neha/adapter";
+import { toSavedEncounter, toUpstreamEncounter } from "./neha/adapter";
 import { nehaFeatures } from "./neha/features";
-import type { NehaDummyLength, NehaDummyRecords, NehaDummySettings, NehaSnapshot } from "./neha/types";
+import { newestFightCriteria, type FightCriteria } from "./neha/fights";
+import type {
+  NehaCaptureDiagnostics,
+  NehaDummyLength,
+  NehaDummyRecords,
+  NehaDummySettings,
+  NehaSavedFight,
+  NehaSnapshot
+} from "./neha/types";
 
 export const BETA_MODAL_KEY = "betaPopupShown";
 
@@ -41,14 +48,26 @@ export const toggleWindow = (window: Window): Promise<void> => {
 
 export const setMeterMode = (mini: boolean): Promise<void> => invoke("set_meter_mode", { mini });
 
-export const openMostRecentEncounter = (): Promise<void> => invoke("open_url", { url: "logs" });
+// Opens the newest saved fight, or the list when nothing is saved.
+export const openMostRecentEncounter = async (): Promise<void> => {
+  let url = "logs";
+  try {
+    const newest = (await loadEncountersPreview(newestFightCriteria)).encounters[0];
+    if (newest) url = `logs/${newest.id}`;
+  } catch (error) {
+    console.warn("load_encounters_preview failed", error);
+  }
+  return invoke("open_url", { url });
+};
 
 export const checkStartOnBoot = (): Promise<boolean> =>
   nehaFeatures.startOnBoot ? invoke("check_start_on_boot") : Promise.resolve(false);
 
 export const checkLoaRunning = (): Promise<boolean> => invoke("check_loa_running");
 
-export const toggleEncounterFavorite = (id: number): Promise<boolean> => invoke("toggle_encounter_favorite", { id });
+// Resolves to the new state of the favorite.
+export const toggleEncounterFavorite = (id: number): Promise<boolean> =>
+  nehaFeatures.savedFights ? invoke("toggle_encounter_favorite", { id }) : Promise.resolve(false);
 
 export const setClickthrough = (set: boolean): Promise<void> => invoke("set_clickthrough", { set });
 
@@ -58,9 +77,13 @@ export const saveSettings = (_settings: AppSettings): Promise<void> => Promise.r
 // overwrite the user's settings on every mount.
 export const getSettings = (): Promise<AppSettings | null> => Promise.resolve(null);
 
-export const getDbInfo = (minDuration: number): Promise<EncounterDbInfo> => invoke("get_db_info", { minDuration });
+export const getDbInfo = (minDuration: number): Promise<EncounterDbInfo> =>
+  nehaFeatures.savedFights
+    ? invoke("get_db_info", { minDuration })
+    : Promise.resolve({ size: "", totalEncounters: 0, totalEncountersFiltered: 0 });
 
-export const openDbPath = (): Promise<void> => invoke("open_db_path");
+export const openDbPath = (): Promise<void> =>
+  nehaFeatures.savedFights ? invoke("open_db_path") : Promise.resolve();
 
 export const setStartOnBoot = (set: boolean): Promise<void> =>
   nehaFeatures.startOnBoot ? invoke("set_start_on_boot", { set }) : Promise.resolve();
@@ -81,33 +104,20 @@ export const installBetaUpdate = (): Promise<void> => invoke("install_beta_updat
 
 export const installStableUpdate = (): Promise<void> => invoke("install_stable_update");
 
-export const optimizeDatabase = (): Promise<void> => invoke("optimize_database");
+export const optimizeDatabase = (): Promise<void> =>
+  nehaFeatures.savedFights ? invoke("optimize_database") : Promise.resolve();
 
 export const startLoaProcess = (): Promise<void> => invoke("start_loa_process");
 
 export const checkNinevehRunning = (): Promise<boolean> => invoke("check_nineveh_running");
 
-export const stopNineveh = (): Promise<void> => invoke("stop_nineveh");
+export const stopNineveh = (): Promise<void> =>
+  nehaFeatures.captureDriver ? invoke("stop_nineveh") : Promise.resolve();
 
-interface LoadEncountersCriteria {
-  page: number;
-  pageSize: number;
-  search: string;
-  filter: {
-    minDuration?: number;
-    bosses?: string[];
-    cleared?: boolean;
-    favorite?: boolean;
-    difficulty?: string;
-    sort?: string;
-    order?: "asc" | "desc";
-    raidsOnly?: boolean;
-    localPlayer?: string;
-  };
-}
-
-export const loadEncountersPreview = (criteria: LoadEncountersCriteria): Promise<EncountersOverview> =>
-  invoke("load_encounters_preview", { ...criteria });
+export const loadEncountersPreview = (criteria: FightCriteria): Promise<EncountersOverview> =>
+  nehaFeatures.savedFights
+    ? invoke("load_encounters_preview", { ...criteria })
+    : Promise.resolve({ encounters: [], totalEncounters: 0 });
 
 export interface CharacterInfo {
   name: string;
@@ -209,6 +219,8 @@ export type DeleteEncountersArgs =
     };
 
 export const deleteEncounters = (args: DeleteEncountersArgs): Promise<void> => {
+  if (!nehaFeatures.savedFights) return Promise.resolve();
+
   switch (args.type) {
     case "all":
       return invoke("delete_all_encounters", args);
@@ -225,7 +237,8 @@ export const deleteEncounters = (args: DeleteEncountersArgs): Promise<void> => {
   return Promise.resolve();
 };
 
-export const deleteEncounter = (id: string): Promise<void> => invoke("delete_encounter", { id });
+export const deleteEncounter = (id: string): Promise<void> =>
+  nehaFeatures.savedFights ? invoke("delete_encounter", { id }) : Promise.resolve();
 
 export const setBlur = (enabled: boolean): Promise<void> => {
   if (!nehaFeatures.windowBlur) {
@@ -240,15 +253,20 @@ export const setBlur = (enabled: boolean): Promise<void> => {
 };
 
 export const relaunchApp = async () => {
-  await invoke("unload_driver");
-  await invoke("remove_driver");
+  if (nehaFeatures.captureDriver) {
+    await invoke("unload_driver");
+    await invoke("remove_driver");
+  }
   await relaunch();
 };
 
 export const getSyncCandidates = (forceResync: boolean): Promise<number[]> =>
   invoke("get_sync_candidates", { forceResync });
 
-export const loadEncounter = (id: string): Promise<Encounter> => invoke("load_encounter", { id });
+export const loadEncounter = async (id: string): Promise<Encounter> => {
+  if (!nehaFeatures.savedFights) throw new Error("Saved fights are not available in this build.");
+  return toSavedEncounter(await invoke<NehaSavedFight>("load_encounter", { id }));
+};
 
 export const getLastEncounterVersion = (): Promise<string | null> => Promise.resolve(null);
 
@@ -266,8 +284,13 @@ export const resetRequest = async (): Promise<void> => {
 };
 
 // Resolves to null when the backend has no such command or capture is not running.
-export const getCaptureDiagnostics = (): Promise<unknown> =>
-  invoke("get_capture_diagnostics").catch(() => null);
+export const getCaptureDiagnostics = (): Promise<NehaCaptureDiagnostics | null> =>
+  invoke<NehaCaptureDiagnostics | null>("get_capture_diagnostics").catch(() => null);
+
+export const getLocalPlayerName = (): Promise<string | null> =>
+  invoke<NehaSnapshot>("get_snapshot")
+    .then((snapshot) => snapshot.local_player ?? null)
+    .catch(() => null);
 
 export const getDummySettings = (): Promise<NehaDummySettings> => invoke("get_dummy_settings");
 
@@ -288,12 +311,10 @@ export const onDummySettings = (handler: (settings: NehaDummySettings) => void) 
 
 export const emitDetailsRequest = (): Promise<void> => emit("emit-details-request");
 
-export const ninevehStateRequest = (): Promise<void> =>
-  emit("nineveh-update", [{ id: "demo", remote_addr: "127.0.0.1", remote_port: 13328 }]);
-
 export const setBossOnlyDamage = (enabled: boolean): Promise<void> => emit("boss-only-damage-request", enabled);
 
-export const onLatestEncounter = (handler: (event: any) => void) => listen("show-latest-encounter", handler);
+export const onLatestEncounter = (handler: (event: { payload?: unknown }) => void) =>
+  listen("show-latest-encounter", handler);
 
 export const onRedirectUrl = (handler: (event: any) => void) => listen("redirect-url", handler);
 
@@ -366,10 +387,17 @@ export const onPhaseTransition = (handler: (event: { payload: number }) => void)
 
 export const onAdmin = (handler: () => void) => listen("admin", handler);
 
-export const onClearEncounter = (handler: (event: { payload: number }) => void) => listen("clear-encounter", handler);
+export const onClearEncounter = (handler: (event: { payload?: unknown }) => void) =>
+  listen("clear-encounter", handler);
 
 export const onEncountersDeleted = (handler: () => void) => listen("encounters-deleted", handler);
 
-export const onNinevehUpdate = (handler: (event: NinevehEvent) => void) => listen("nineveh-update", handler);
+// One was saved, by itself or on request, or some were deleted. The payloads are not read,
+// so a backend that sends none is as good as one that does.
+export const onSavedFightsChange = async (handler: () => void) => {
+  const events = ["clear-encounter", "save-encounter", "encounters-deleted"];
+  const unlisten = await Promise.all(events.map((event) => listen(event, () => handler())));
+  return () => unlisten.forEach((stop) => stop());
+};
 
 export const onBannedEvent = (handler: () => void) => listen("banned-event", handler);

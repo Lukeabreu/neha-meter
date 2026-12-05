@@ -76,37 +76,9 @@
       }}
       class="mx-2 mb-2 flex items-center justify-between gap-2"
     >
-      <span class="cursor-default text-sm">Show Esther</span>
-      <label class="relative inline-flex cursor-pointer items-center">
-        <input type="checkbox" class="peer sr-only" bind:checked={settings.app.general.showEsther} />
-        {@render toggle()}
-      </label>
-    </div>
-
-    <div
-      use:melt={$item}
-      on:m-click={(e) => {
-        e.preventDefault();
-      }}
-      class="mx-2 mb-2 flex items-center justify-between gap-2"
-    >
       <span class="cursor-default text-sm">Positional Damage %</span>
       <label class="relative inline-flex cursor-pointer items-center">
         <input type="checkbox" class="peer sr-only" bind:checked={settings.app.logs.positionalDmgPercent} />
-        {@render toggle()}
-      </label>
-    </div>
-
-    <div
-      use:melt={$item}
-      on:m-click={(e) => {
-        e.preventDefault();
-      }}
-      class="mx-2 mb-2 flex items-center justify-between gap-2"
-    >
-      <span class="cursor-default text-sm">Offensive Buffs Only</span>
-      <label class="relative inline-flex cursor-pointer items-center">
-        <input type="checkbox" class="peer sr-only" bind:checked={settings.app.buffs.default} />
         {@render toggle()}
       </label>
     </div>
@@ -135,10 +107,8 @@
       {settings.app.general.accentColor} flex flex-col items-center gap-4 text-white"
       use:melt={$content}
     >
-      <h2 use:melt={$title} class="font-semibold">Delete Encounter</h2>
-      <p use:melt={$description} class="text-center">
-        Are you sure you want to delete this encounter? This action is irreversible.
-      </p>
+      <h2 use:melt={$title} class="font-semibold">Delete Fight</h2>
+      <p use:melt={$description} class="text-center">Delete this fight? This cannot be undone.</p>
       <div class="flex items-center gap-28 pt-5">
         <button use:melt={$close} class="rounded-md bg-neutral-700 p-1 hover:bg-neutral-700/80"> Close </button>
         <button

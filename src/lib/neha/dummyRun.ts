@@ -1,4 +1,4 @@
-import type { NehaDummyLength, NehaDummyRun } from "./types";
+import type { NehaDummyCancelReason, NehaDummyLength, NehaDummyRun, NehaSnapshot } from "./types";
 
 export const dummyRunLengths: { seconds: NehaDummyLength; label: string }[] = [
   { seconds: 60, label: "1 min" },
@@ -35,6 +35,8 @@ export interface DummyRunView {
   tag: { text: string; tooltip: string; clean: boolean } | null;
   /** Why a cancelled run was cancelled. */
   notice: string | null;
+  /** Why the run is not kept; null when it is, or when the backend does not say. */
+  unsaved: string | null;
 }
 
 export function runLengthLabel(seconds: number | null): string {
@@ -60,7 +62,28 @@ function comparison(percent: number | null, against: string, short: string): Dum
   return { text: `${value} vs ${against}`, short: `${value} ${short}`, tone: isBehind(percent) ? "behind" : "ahead" };
 }
 
-export function dummyRunView(run: NehaDummyRun): DummyRunView {
+const cancelNotices: Record<NehaDummyCancelReason, string> = {
+  idle: "Run cancelled: the hits stopped before the time was up.",
+  too_short: "Run cancelled: it was over in less than 10 seconds.",
+  map_change: "Run cancelled: you left the map.",
+  turned_off: "Run cancelled: Scarecrow runs were turned off."
+};
+
+function cancelNotice(run: NehaDummyRun): string {
+  const told = run.cancel_reason ? cancelNotices[run.cancel_reason] : undefined;
+  if (told) return told;
+  // A backend that gives no reason leaves the run length as the only hint.
+  return run.length_s == null ? cancelNotices.too_short : cancelNotices.idle;
+}
+
+function unsavedNotice(run: NehaDummyRun, origin: NehaSnapshot["origin"] | undefined): string | null {
+  if (run.stored !== false) return null;
+  if (origin === "replay") return "Not saved: the meter is replaying a recording.";
+  if (origin === "demo") return "Not saved: the meter is in demo mode.";
+  return "Not saved: your character is not known yet. It is known after the next map load.";
+}
+
+export function dummyRunView(run: NehaDummyRun, origin?: NehaSnapshot["origin"]): DummyRunView {
   const finished = run.state === "finished";
   const cancelled = run.state === "cancelled";
   return {
@@ -81,10 +104,7 @@ export function dummyRunView(run: NehaDummyRun): DummyRunView {
       : run.clean
         ? { text: "Clean run", tooltip: cleanRunTooltip, clean: true }
         : { text: "Buffed", tooltip: buffedRunTooltip, clean: false },
-    notice: !cancelled
-      ? null
-      : run.length_s == null
-        ? "Run cancelled: it was over in less than 10 seconds."
-        : "Run cancelled: the hits stopped before the time was up."
+    notice: cancelled ? cancelNotice(run) : null,
+    unsaved: unsavedNotice(run, origin)
   };
 }

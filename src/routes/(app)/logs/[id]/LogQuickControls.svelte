@@ -3,6 +3,7 @@
   import QuickTooltip from "#lib/components/QuickTooltip.svelte";
   import { addToast } from "#lib/components/Toaster.svelte";
   import { IconCamera, IconCloudUpload, IconCloudYes, IconRefresh } from "#lib/icons.ts";
+  import { nehaFeatures } from "#lib/neha/features.ts";
   import { settings } from "#lib/stores.svelte.js";
   import type { Encounter } from "#lib/types.ts";
   import { LOA_BIBLE_URL, takeScreenshot } from "#lib/utils.ts";
@@ -52,7 +53,7 @@
       Screenshot
     </QuickTooltip>
   </button>
-  {#if encounter && encounter.cleared && encounter.difficulty}
+  {#if nehaFeatures.logUpload && encounter && encounter.cleared && encounter.difficulty}
     {#if sync}
       {#if showReupload}
         <button

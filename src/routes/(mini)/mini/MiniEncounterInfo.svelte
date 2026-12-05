@@ -4,7 +4,8 @@
   import { EncounterState } from "#lib/encounter.svelte.ts";
   import { IconLock, IconTriangleAlert } from "#lib/icons.ts";
   import { dummyRunView, type DummyTone } from "#lib/neha/dummyRun.ts";
-  import { nineveh, settings } from "#lib/stores.svelte.ts";
+  import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
+  import { settings } from "#lib/stores.svelte.ts";
   import { EntityType } from "#lib/types.ts";
   import { EasedNumber } from "#lib/utils/eased.svelte.ts";
   import { abbreviateNumber, getBossHpBars, timestampToMinutesAndSeconds } from "#lib/utils.ts";
@@ -28,7 +29,7 @@
   };
 
   let run = $derived(enc.dummyRun);
-  let runView = $derived(run ? dummyRunView(run) : undefined);
+  let runView = $derived(run ? dummyRunView(run, enc.encounter?.neha?.origin) : undefined);
   const shownRunDps = new EasedNumber(
     () => enc.dummyRun?.dps ?? 0,
     1,
@@ -109,8 +110,8 @@
           ? "Edit Mode"
           : enc.encounter?.currentBoss
             ? enc.encounter.currentBoss.name
-            : !nineveh.connections.length
-              ? "Go to Server Select"
+            : gameFlow.missing
+              ? "No game connection"
               : (enc.mapName ?? "No Boss")}
       </div>
       <div data-tauri-drag-region class="text-neutral-300">
@@ -161,6 +162,9 @@
               {runView.tag.text}
             </span>
           {/if}
+        {/if}
+        {#if runView.unsaved}
+          <span data-tauri-drag-region class="text-amber-300" title={runView.unsaved}>Not saved</span>
         {/if}
       {:else}
         {#if enc.bossPace}

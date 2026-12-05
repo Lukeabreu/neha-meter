@@ -354,7 +354,7 @@
           "general",
           "showRaidsOnly",
           "Show Raids Only",
-          "Only show raids in recent encounters (bosses with valid difficulty). Logs from cube, paradise, etc. will be hidden."
+          "Leave Training Scarecrow runs out of Past Encounters; they stay under its Training dummy filter. The list says how many fights this hides."
         )}
         <label class="flex items-center gap-2">
           <input

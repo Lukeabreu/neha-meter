@@ -4,15 +4,14 @@
   import { onMount, tick } from "svelte";
 
   import {
-    ninevehStateRequest,
     onEncounterUpdate,
-    onNinevehUpdate,
     onPhaseTransition,
     onRaidStart,
     onZoneChange
   } from "#lib/api.ts";
   import { EncounterState } from "#lib/encounter.svelte.ts";
-  import { misc, nineveh, settings } from "#lib/stores.svelte.ts";
+  import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
+  import { misc, settings } from "#lib/stores.svelte.ts";
   import type { EncounterEvent } from "#lib/types.ts";
   import { trackPersonalBest } from "#lib/utils/personalBest.svelte.ts";
   import { zoneChange } from "#lib/utils/toasts.ts";
@@ -43,9 +42,11 @@
     listenEvents().then((unsub) => {
       unsubscribe = unsub;
     });
+    const stopGameFlow = gameFlow.watch();
 
     return () => {
       unsubscribe?.();
+      stopGameFlow();
       clearInterval(interval);
       clearTimeout(zoneTimeout);
     };
@@ -82,9 +83,6 @@
       clearTimeout(zoneTimeout);
       misc.raidInProgress = false;
       misc.missingInfo = false;
-      if (!event.payload) {
-        ninevehStateRequest();
-      }
       zoneTimeout = setTimeout(() => {
         misc.raidInProgress = true;
       }, 8000);
@@ -94,11 +92,6 @@
     handle = await onPhaseTransition((_) => {
       clearTimeout(zoneTimeout);
       misc.raidInProgress = false;
-    });
-    handles.push(handle);
-
-    handle = await onNinevehUpdate((event) => {
-      nineveh.connections = event.payload;
     });
     handles.push(handle);
 
@@ -129,13 +122,6 @@
     return () => {
       if (hideTimeout) clearTimeout(hideTimeout);
     };
-  });
-
-  $effect(() => {
-    if (nineveh.connections.length === 0) {
-      const id = setInterval(() => ninevehStateRequest(), 3000);
-      return () => clearInterval(id);
-    }
   });
 
   $effect(() => {

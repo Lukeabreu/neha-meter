@@ -44,18 +44,19 @@
       await writeLog("finished app settings setup");
 
       let clearEncounterEvent = await onClearEncounter(async (event) => {
-        if (!settings.sync.auto) {
+        if (!nehaFeatures.logUpload || !settings.sync.auto || event.payload == null) {
           return;
         }
 
-        let id = event.payload.toString();
+        let id = String(event.payload);
         const encounter = await loadEncounter(id);
         await uploadLog(id, encounter, false);
       });
       events.add(clearEncounterEvent);
 
       let encounterUpdateEvent = await onLatestEncounter(async (event) => {
-        await goto("/logs/" + event.payload);
+        const id = event.payload == null ? "" : String(event.payload);
+        await goto(id ? "/logs/" + id : "/logs");
         await showWindow();
       });
       let openUrlEvent = await onRedirectUrl(async (event) => {

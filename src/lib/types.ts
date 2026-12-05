@@ -5,12 +5,14 @@ import type {
   NehaDummyRun,
   NehaEnrage,
   NehaHitOutcomes,
-  NehaMap
+  NehaMap,
+  NehaSnapshot
 } from "./neha/types";
 
 // Fields the Aion 2 backend sends that have no slot in the upstream shapes. All optional:
 // saved encounters and older backends do not carry them.
 export interface NehaEncounterExtras {
+  origin?: NehaSnapshot["origin"];
   ended: boolean;
   dummy: boolean;
   bossPace: NehaBossPace | null;
@@ -19,6 +21,8 @@ export interface NehaEncounterExtras {
   capture: NehaCapture | null;
   map: NehaMap | null;
   dummyRun?: NehaDummyRun | null;
+  /** On a saved fight without a kill: the health the boss had left, 0 to 100. */
+  bossHpPct?: number | null;
 }
 
 export interface NehaEntityExtras {
@@ -51,17 +55,6 @@ export interface PartyEvent {
 export interface ZoneChangeEvent {
   event: string;
   payload?: string;
-}
-
-export interface NinevehEvent {
-  event: string;
-  payload: NinevehConnectionInfo[];
-}
-
-export interface NinevehConnectionInfo {
-  id: string;
-  remote_addr: string;
-  remote_port: number;
 }
 
 export interface Encounter {
@@ -103,11 +96,15 @@ export interface EncounterPreview {
   duration: number;
   classes: Array<number>;
   names: Array<string>;
-  difficulty?: string;
+  difficulty?: string | null;
+  dungeon?: string | null;
   localPlayer: string;
   myDps: number;
   favorite: boolean;
   cleared: boolean;
+  /** Health the boss had left, 0 to 100, on a fight that did not end in a kill. */
+  bossHpPct?: number | null;
+  dummy?: boolean;
   spec?: string;
   supportAp?: number;
   supportBrand?: number;
