@@ -20,7 +20,7 @@
 
 <Toaster />
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<!-- The tray turns click-through off without telling the meter; a pointer reaching it proves it is off. -->
+<!-- A pointer reaching the meter proves click-through is off, whatever turned it off. -->
 <div
   onpointermove={() => {
     if (misc.clickthrough) misc.clickthrough = false;

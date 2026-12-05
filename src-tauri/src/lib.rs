@@ -877,6 +877,10 @@ fn restore_meter(app: &AppHandle) {
         "restore_meter: set_ignore_cursor_events",
         window.set_ignore_cursor_events(false),
     );
+    logging::warn_on_error(
+        "restore_meter: emit",
+        app.emit("clickthrough-changed", false),
+    );
     logging::warn_on_error("restore_meter: show", window.show());
     logging::warn_on_error("restore_meter: unminimize", window.unminimize());
     logging::warn_on_error("restore_meter: set_focus", window.set_focus());
