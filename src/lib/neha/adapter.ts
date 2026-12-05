@@ -6,7 +6,7 @@ import {
   type SkillStats
 } from "#lib/types.ts";
 import { unknownAion2Class } from "./classes";
-import { fightLedger, playerLedger } from "./ledger";
+import { fightLedger, hasBuffCredit, playerLedger, skillRdpsReceived, unvaluedByCaster } from "./ledger";
 import { skillIconFile } from "./skillIcons";
 import type {
   NehaBoss,
@@ -50,7 +50,7 @@ function skillStats(player: NehaPlayerSnapshot): SkillStats {
   };
 }
 
-function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
+function convertSkill(skill: NehaSkillSnapshot, durationMs: number, rdpsReceived: number): Skill {
   return {
     id: skill.skill.id,
     name: skill.skill.name,
@@ -78,7 +78,7 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
     stagger: 0,
     rdpsReceived: {},
     rdpsContributed: {},
-    rdpsDamageReceived: 0,
+    rdpsDamageReceived: rdpsReceived,
     rdpsDamageReceivedSupport: 0,
     neha: {
       guaranteedCrits: skill.guaranteed_critical_hits ?? 0,
@@ -88,9 +88,10 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
   };
 }
 
-function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Entity {
+function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot, unvaluedGiven: number): Entity {
   const entity = emptyEntity(snapshot);
-  const ledger = playerLedger(player);
+  const ledger = playerLedger(player, unvaluedGiven);
+  const skillReceived = skillRdpsReceived(player);
   return {
     ...entity,
     id: player.player.id,
@@ -103,7 +104,10 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
     combatPower: player.combat_power ?? undefined,
     isDead: player.dead ?? false,
     skills: Object.fromEntries(
-      player.skills.map((skill) => [skill.skill.id, convertSkill(skill, snapshot.duration_ms)])
+      player.skills.map((skill) => [
+        skill.skill.id,
+        convertSkill(skill, snapshot.duration_ms, skillReceived.get(skill.skill.id) ?? 0)
+      ])
     ),
     damageStats: {
       ...entity.damageStats,
@@ -116,7 +120,9 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
       dps: player.dps,
       deaths: player.deaths ?? 0,
       deathTime: player.dead ? (snapshot.started_at_ms ?? 0) + (player.dead_since_ms ?? snapshot.duration_ms) : 0,
-      stagger: player.stagger ?? 0
+      stagger: player.stagger ?? 0,
+      rdpsDamageGiven: ledger.rdps.given,
+      rdpsDamageReceived: ledger.rdps.received
     },
     skillStats: skillStats(player),
     neha: {
@@ -205,9 +211,14 @@ function emptyEntity(snapshot: NehaSnapshot): Entity {
 
 export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
   const ledger = fightLedger(snapshot);
+  const unvalued = unvaluedByCaster(snapshot);
   const entities = Object.fromEntries(
-    snapshot.players.map((player) => [player.player.name, convertPlayer(player, snapshot)])
+    snapshot.players.map((player) => [
+      player.player.name,
+      convertPlayer(player, snapshot, unvalued.get(player.player.id) ?? 0)
+    ])
   );
+  const rdpsValid = hasBuffCredit(snapshot);
   return {
     lastCombatPacket: (snapshot.started_at_ms ?? 0) + snapshot.duration_ms,
     fightStart: snapshot.started_at_ms ?? 0,
@@ -227,7 +238,7 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
       totalShielding: 0,
       totalEffectiveShielding: 0,
       appliedShieldBuffs: {},
-      misc: { rdpsValid: false },
+      misc: { rdpsValid },
       bossHpLog: {}
     },
     duration: snapshot.duration_ms,
@@ -247,7 +258,9 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
       dummyRun: snapshot.dummy_run ?? null,
       enemySkills: ledger.enemySkills,
       bossEffects: ledger.bossEffects,
-      deaths: ledger.deaths
+      deaths: ledger.deaths,
+      interrupts: ledger.interrupts,
+      localCasts: ledger.localCasts
     }
   };
 }

@@ -158,6 +158,7 @@ function encounterOf(source: NehaSnapshot): Encounter {
         name: p.player.name,
         class: p.player.class_name,
         skills: {},
+        damageStats: { damageDealt: p.damage, rdpsDamageGiven: 0, rdpsDamageReceived: 0 },
         neha: {
           guaranteedCrits: 0,
           rolledCritRate: null,
@@ -175,6 +176,7 @@ function encounterOf(source: NehaSnapshot): Encounter {
     duration: source.duration_ms,
     currentBossName: source.boss?.name ?? "",
     currentBoss: null,
+    encounterDamageStats: { totalDamageDealt: source.total_damage, misc: { rdpsValid: false } },
     neha: { enemySkills: fight.enemySkills, bossEffects: fight.bossEffects, deaths: fight.deaths }
   } as unknown as Encounter;
 }

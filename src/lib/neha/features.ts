@@ -49,11 +49,11 @@ export const nehaFeatures: Record<
   // From here on, settings whose data the backend does not send. Their columns and rendering
   // stay in place; only the options are off the settings page.
   // Damage a player's buffs added to others, and the damage others' buffs added to them.
-  buffCredit: false,
+  buffCredit: true,
   // Damage a player would have dealt without the support's buffs.
   unbuffedDamage: false,
   // Time spent knocked down, stunned or grabbed.
-  incapacitation: false,
+  incapacitation: true,
   counters: false,
   // Skill casts cancelled by crowd control.
   skillInterrupts: false,

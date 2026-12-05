@@ -76,6 +76,93 @@ export interface NehaPlayerSnapshot extends NehaHitOutcomes {
   shields?: NehaShield[];
   heal_skills?: NehaHealSkill[];
   effects?: NehaEffect[];
+  // Damage credited through other players' effects. Fights saved before these were sent lack them all.
+  rdps_damage_given?: number;
+  rdps_damage_received?: number;
+  /** Damage of this player's hits that carried another player's effect of no measured value; never credited. */
+  rdps_unvalued_damage?: number;
+  /** Per effect and per player helped. */
+  rdps_given?: NehaRdpsRow[];
+  /** Per effect and per caster. */
+  rdps_received?: NehaRdpsRow[];
+  /** Per effect and per caster; damage is that of the hits that carried the effect. */
+  rdps_unvalued?: NehaRdpsRow[];
+  rdps_skills?: NehaRdpsSkill[];
+  /** What barriers this player cast took off hits on any player, self included. */
+  absorbed_given?: number;
+  shields_given?: NehaShieldGiven[];
+  /** Time under at least one control effect; overlaps count once. */
+  control_ms?: number;
+  controls?: NehaControl[];
+}
+
+export type NehaRdpsBasis = "measured" | "assumed" | "unmeasured" | "none" | "unknown";
+
+/** player and player_name are the one helped in rdps_given and the caster otherwise. */
+export interface NehaRdpsRow {
+  id: number;
+  name: string;
+  icon: string | null;
+  basis: NehaRdpsBasis;
+  player: number;
+  player_name: string;
+  damage: number;
+  hits: number;
+}
+
+export interface NehaRdpsSkill {
+  skill: NehaSkill;
+  damage_received: number;
+}
+
+export interface NehaShieldGiven {
+  skill: NehaSkill;
+  player: number;
+  player_name: string;
+  absorbed: number;
+  hits: number;
+}
+
+export type NehaControlKind =
+  | "stun"
+  | "knockdown"
+  | "knockback"
+  | "airborne"
+  | "pull"
+  | "root"
+  | "silence"
+  | "fear"
+  | "sleep"
+  | "paralyze"
+  | "petrify"
+  | "freeze"
+  | "stagger";
+
+export interface NehaControl {
+  id: number;
+  name: string;
+  kind: NehaControlKind;
+  by: string | null;
+  time_ms: number;
+  applied: number;
+}
+
+/** An enemy cast that ended interrupted; at_ms is on the clock of duration_ms. */
+export interface NehaInterrupt {
+  at_ms: number;
+  actor: number;
+  source: string;
+  skill: NehaSkill;
+}
+
+/** The local player's casts of one skill by how they ended; replaced means cut short by the next skill. */
+export interface NehaLocalCast {
+  skill: NehaSkill;
+  finished: number;
+  cancelled: number;
+  interrupted: number;
+  replaced: number;
+  other: number;
 }
 
 /** An enemy skill that reached a player; source is the enemy's name, or #actor when unknown. */
@@ -94,11 +181,13 @@ export interface NehaEnemySkill extends NehaTakenSkill {
   targets: number;
 }
 
-/** A barrier skill that took shares of hits on a player; its caster is not known. */
+/** A barrier skill that took shares of hits on a player; caster and by are null when not known. */
 export interface NehaShield {
   skill: NehaSkill;
   absorbed: number;
   hits: number;
+  caster?: number | null;
+  by?: string | null;
 }
 
 export interface NehaHealSkill {
@@ -255,6 +344,8 @@ export interface NehaSnapshot {
   enemy_skills?: NehaEnemySkill[];
   boss_effects?: NehaEffect[];
   deaths?: NehaDeath[];
+  interrupts?: NehaInterrupt[];
+  local_casts?: NehaLocalCast[];
 }
 
 /** A finished fight as the backend stored it; snapshot is the last one of the fight. */

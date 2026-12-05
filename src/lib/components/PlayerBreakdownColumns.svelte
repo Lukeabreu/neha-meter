@@ -35,7 +35,7 @@
         return enc.encounter.anyRdpsContributions;
       },
       headerText: "nDMG",
-      headerTooltip: "Neutral Damage (self damage with incoming buffs removed)",
+      headerTooltip: "The skill's damage without what other players' effects added to it",
       value: ndmg,
       valueTooltip: ndmgTooltip
     },
@@ -72,7 +72,7 @@
         return enc.encounter.anyRdpsContributions;
       },
       headerText: "nDPS",
-      headerTooltip: "Neutral Damage per second (self damage with incoming buffs removed)",
+      headerTooltip: "nDMG per second: the skill's damage without what other players' effects added to it",
       value: ndps,
       valueTooltip: ndpsTooltip
     },

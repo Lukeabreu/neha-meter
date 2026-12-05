@@ -1,5 +1,5 @@
 import type { Encounter, Entity } from "../types.ts";
-import type { NehaEffect } from "./types.ts";
+import type { NehaEffect, NehaRdpsRow } from "./types.ts";
 
 export interface TabCell {
   text: string;
@@ -10,6 +10,8 @@ export interface TabCell {
 export interface TabRow {
   key: string;
   label: string;
+  /** Shown on hover over the label. */
+  labelTitle?: string;
   /** Second line of the label, such as the enemy that used a skill. */
   sub?: string;
   /** Colors the bar with the class color. */
@@ -69,6 +71,12 @@ function bar(value: number, top: number): number {
   return top > 0 ? (value / top) * 100 : 0;
 }
 
+export const assistedTip = "No confirmed value yet: the damage under it is counted as assisted, not credited.";
+
+function marked(label: string, assisted: boolean): string {
+  return assisted ? `${label} *` : label;
+}
+
 function view(sections: TabSection[], empty: string): TabView {
   const filled = sections.filter((section) => section.rows.length > 0);
   return { sections: filled, empty: filled.length > 0 ? null : empty };
@@ -102,6 +110,70 @@ const effectColumns = [
 
 function effectSection(key: string, title: string, effects: NehaEffect[], duration: number): TabSection {
   return { key, title, columns: effectColumns, rows: effectRows(effects, duration) };
+}
+
+function rdmg(entity: Entity): number {
+  const stats = entity.damageStats;
+  return stats.damageDealt - stats.rdpsDamageReceived + stats.rdpsDamageGiven;
+}
+
+function assisted(entity: Entity): boolean {
+  const rdps = entity.neha?.rdps;
+  return (rdps?.unvaluedDamage ?? 0) > 0 || (rdps?.unvaluedGiven ?? 0) > 0;
+}
+
+function rdpsRows(rows: NehaRdpsRow[], whole: number, prefix: string, unvalued = false): TabRow[] {
+  const top = Math.max(0, ...rows.map((row) => row.damage));
+  return rows.map((row) => ({
+    key: `${row.id}-${row.player}`,
+    label: marked(row.name, unvalued),
+    labelTitle: unvalued ? assistedTip : undefined,
+    sub: `${prefix}${row.player_name}`,
+    bar: bar(row.damage, top),
+    cells: [amount(row.damage), percent(row.damage, whole), count(row.hits)]
+  }));
+}
+
+/** Who this player's effects helped, whose effects helped them, and what rests on effects with no value. */
+export function playerRdpsSections(entity: Entity): TabSection[] {
+  const rdps = entity.neha?.rdps;
+  if (!rdps) return [];
+  const own = entity.damageStats.damageDealt;
+  return [
+    {
+      key: "rdps-given",
+      title: `Given by ${entity.name}`,
+      note: `+${short(rdps.given)} to others`,
+      columns: [
+        { label: "Added", tooltip: "Damage the effect added to that player's hits, credited to the caster" },
+        { label: "Share", tooltip: "Share of what this player gave" },
+        { label: "Hits", tooltip: "Hits it was on" }
+      ],
+      rows: rdpsRows(rdps.givenRows, rdps.given, "to ")
+    },
+    {
+      key: "rdps-received",
+      title: `Received by ${entity.name}`,
+      note: `−${short(rdps.received)} from others`,
+      columns: [
+        { label: "Added", tooltip: "Damage the effect added to this player's hits, credited to its caster" },
+        { label: "Share", tooltip: "Share of this player's damage" },
+        { label: "Hits", tooltip: "Hits it was on" }
+      ],
+      rows: rdpsRows(rdps.receivedRows, own, "from ")
+    },
+    {
+      key: "rdps-unvalued",
+      title: "No confirmed value *",
+      note: "on this player's hits, not credited",
+      columns: [
+        { label: "Under it", tooltip: `Damage of the hits it was on. ${assistedTip}` },
+        { label: "Share", tooltip: "Share of this player's damage" },
+        { label: "Hits", tooltip: "Hits it was on" }
+      ],
+      rows: rdpsRows(rdps.unvaluedRows, own, "from ", true)
+    }
+  ];
 }
 
 /** Healing by skill and the effects that were on one player; own buffs apart when split. */
@@ -165,6 +237,7 @@ export function playerEffectsView(enc: Encounter, entity: Entity, split: boolean
   }
   return view(
     [
+      ...playerRdpsSections(entity),
       ...effectSections,
       effectSection("debuffs", "Debuffs", debuffs, enc.duration),
       effectSection("other", "Other effects", others, enc.duration),
@@ -172,6 +245,114 @@ export function playerEffectsView(enc: Encounter, entity: Entity, split: boolean
     ],
     `No healing or effects on ${entity.name} in this fight.`
   );
+}
+
+interface EffectTotal {
+  row: NehaRdpsRow;
+  caster: string;
+  damage: number;
+  hits: number;
+  players: Set<string>;
+}
+
+function addEffect(totals: Map<string, EffectTotal>, row: NehaRdpsRow, caster: string, helped: string) {
+  const key = `${row.id}-${caster}`;
+  const total = totals.get(key) ?? { row, caster, damage: 0, hits: 0, players: new Set<string>() };
+  total.damage += row.damage;
+  total.hits += row.hits;
+  total.players.add(helped);
+  totals.set(key, total);
+}
+
+function effectTotalRows(totals: Map<string, EffectTotal>, whole: number, unvalued: boolean): TabRow[] {
+  const list = [...totals.values()].sort((a, b) => b.damage - a.damage);
+  const top = Math.max(0, ...list.map((total) => total.damage));
+  return list.map((total) => ({
+    key: `${total.row.id}-${total.caster}`,
+    label: marked(total.row.name, unvalued),
+    labelTitle: unvalued ? assistedTip : undefined,
+    sub: total.caster,
+    bar: bar(total.damage, top),
+    cells: [amount(total.damage), percent(total.damage, whole), count(total.hits), count(total.players.size)]
+  }));
+}
+
+/** rDPS by player, then who gave what through which effect, then the effects with no confirmed value. */
+export function rdpsSections(enc: Encounter): TabSection[] {
+  const list = players(enc).filter((entity) => entity.neha?.rdps);
+  if (list.length === 0 || enc.encounterDamageStats.misc?.rdpsValid === false) return [];
+  const durationS = Math.max(enc.duration, 1000) / 1000;
+  const credited = list.reduce((sum, entity) => sum + entity.damageStats.rdpsDamageGiven, 0);
+  const assistedDamage = list.reduce((sum, entity) => sum + (entity.neha!.rdps!.unvaluedDamage ?? 0), 0);
+  const total = enc.encounterDamageStats.totalDamageDealt;
+  const given = new Map<string, EffectTotal>();
+  const unvalued = new Map<string, EffectTotal>();
+  for (const entity of list) {
+    for (const row of entity.neha!.rdps!.givenRows) addEffect(given, row, entity.name, row.player_name);
+    for (const row of entity.neha!.rdps!.unvaluedRows) addEffect(unvalued, row, row.player_name, entity.name);
+  }
+  const ranked = list
+    .filter((entity) => entity.damageStats.damageDealt > 0 || entity.damageStats.rdpsDamageGiven > 0)
+    .sort((a, b) => rdmg(b) - rdmg(a));
+  const top = Math.max(0, ...ranked.map(rdmg));
+  const covered = total > 0 ? Math.max(0, Math.floor(((total - assistedDamage) / total) * 100)) : 100;
+  return [
+    {
+      key: "rdps",
+      title: "rDPS by player",
+      note: assistedDamage > 0 ? "* partly under effects with no confirmed value" : undefined,
+      columns: [
+        { label: "rDPS", tooltip: "rDMG per second" },
+        { label: "rDMG", tooltip: "Own damage, minus what others' effects added to it, plus what this player's effects added to others" },
+        { label: "Own", tooltip: "nDMG: damage without what others' effects added to it" },
+        { label: "From", tooltip: "Damage others' effects added to this player's hits, credited to them" },
+        { label: "To", tooltip: "Damage this player's effects added to others' hits, credited to this player" }
+      ],
+      rows: ranked.map((entity) => {
+        const value = rdmg(entity);
+        const stats = entity.damageStats;
+        return {
+          key: entity.name,
+          label: marked(entity.name, assisted(entity)),
+          labelTitle: assisted(entity) ? assistedTip : undefined,
+          className: entity.class,
+          bar: bar(value, top),
+          cells: [
+            amount(value / durationS),
+            amount(value),
+            amount(stats.damageDealt - stats.rdpsDamageReceived),
+            amount(stats.rdpsDamageReceived),
+            amount(stats.rdpsDamageGiven)
+          ],
+          inspect: entity.name
+        };
+      })
+    },
+    {
+      key: "rdps-effects",
+      title: "Who gave what",
+      note: `${short(credited)} credited`,
+      columns: [
+        { label: "Added", tooltip: "Damage the effect added to others' hits, credited to its caster" },
+        { label: "Share", tooltip: "Share of all credited damage" },
+        { label: "Hits", tooltip: "Hits it was on" },
+        { label: "Players", tooltip: "Players it helped" }
+      ],
+      rows: effectTotalRows(given, credited, false)
+    },
+    {
+      key: "rdps-unvalued",
+      title: "No confirmed value *",
+      note: `rDPS covers ${covered}% of the damage; the rest is assisted`,
+      columns: [
+        { label: "Under it", tooltip: `Damage of the hits it was on. ${assistedTip}` },
+        { label: "Share", tooltip: "Share of the fight's damage" },
+        { label: "Hits", tooltip: "Hits it was on" },
+        { label: "Players", tooltip: "Players whose hits it was on" }
+      ],
+      rows: effectTotalRows(unvalued, total, true)
+    }
+  ];
 }
 
 /** Each player's healing given and received and how many effects were on them. */
@@ -212,16 +393,46 @@ export function partyView(enc: Encounter): TabView {
           ],
           inspect: row.entity.name
         }))
-      }
+      },
+      ...rdpsSections(enc)
     ],
     "No healing or effects in this fight."
   );
 }
 
+/** How the local player's casts ended, by skill. */
+export function castsSection(enc: Encounter): TabSection {
+  const casts = enc.neha?.localCasts ?? [];
+  const sum = (c: (typeof casts)[number]) => c.finished + c.cancelled + c.interrupted + c.replaced + c.other;
+  const top = Math.max(0, ...casts.map(sum));
+  const cut = casts.reduce((n, c) => n + c.interrupted, 0);
+  return {
+    key: "casts",
+    title: "Your casts",
+    note: cut > 0 ? `${cut} interrupted` : undefined,
+    columns: [
+      { label: "Done", tooltip: "Casts that finished" },
+      { label: "Next", tooltip: "Cut short by your next skill" },
+      { label: "Intr", tooltip: "Interrupted" },
+      { label: "Cancel", tooltip: "Cancelled" },
+      { label: "Other", tooltip: "Ended for another reason" }
+    ],
+    rows: casts.map((c) => ({
+      key: String(c.skill.id),
+      label: c.skill.name,
+      bar: bar(sum(c), top),
+      cells: [count(c.finished), count(c.replaced), count(c.interrupted), count(c.cancelled), count(c.other)]
+    }))
+  };
+}
+
 export function selfView(enc: Encounter): TabView {
   const self = enc.entities[enc.localPlayer];
   if (!self) return { sections: [], empty: "Your character is not in this fight." };
-  return playerEffectsView(enc, self, true);
+  const own = playerEffectsView(enc, self, true);
+  const casts = castsSection(enc);
+  if (casts.rows.length === 0) return own;
+  return { sections: [...own.sections, casts], empty: null };
 }
 
 /** Damage enemies dealt to each player. */
@@ -260,10 +471,75 @@ export function tankView(enc: Encounter): TabView {
             inspect: entity.name
           };
         })
-      }
+      },
+      barriersCastSection(enc),
+      controlSection(enc)
     ],
     "No damage taken in this fight."
   );
+}
+
+/** Each barrier caster: what their barriers took off hits on anyone, self included. */
+function barriersCastSection(enc: Encounter): TabSection {
+  const casters = players(enc)
+    .map((entity) => ({
+      entity,
+      absorbed: entity.neha?.absorbedGiven ?? 0,
+      rows: entity.neha?.shieldsGiven ?? []
+    }))
+    .filter((caster) => caster.rows.length > 0)
+    .sort((a, b) => b.absorbed - a.absorbed);
+  const top = Math.max(0, ...casters.map((caster) => caster.absorbed));
+  return {
+    key: "barriers-cast",
+    title: "Barriers cast",
+    columns: [
+      { label: "Absorbed", tooltip: "Damage this player's barriers took off hits", wide: true },
+      { label: "Hits", tooltip: "Hits the barriers took a share of" },
+      { label: "Players", tooltip: "Players covered, the caster included" }
+    ],
+    rows: casters.map((caster) => ({
+      key: caster.entity.name,
+      label: caster.entity.name,
+      className: caster.entity.class,
+      bar: bar(caster.absorbed, top),
+      cells: [
+        amount(caster.absorbed),
+        count(caster.rows.reduce((n, row) => n + row.hits, 0)),
+        count(new Set(caster.rows.map((row) => row.player)).size)
+      ],
+      inspect: caster.entity.name
+    }))
+  };
+}
+
+/** Time each player spent under control effects. */
+function controlSection(enc: Encounter): TabSection {
+  const list = players(enc)
+    .filter((entity) => (entity.neha?.controlMs ?? 0) > 0)
+    .sort((a, b) => (b.neha?.controlMs ?? 0) - (a.neha?.controlMs ?? 0));
+  const top = Math.max(0, ...list.map((entity) => entity.neha?.controlMs ?? 0));
+  return {
+    key: "control",
+    title: "Under control",
+    columns: [
+      { label: "Time", tooltip: "Time under at least one control effect; overlaps count once" },
+      { label: "Share", tooltip: "Share of the fight" },
+      { label: "Times", tooltip: "Control effects applied" }
+    ],
+    rows: list.map((entity) => ({
+      key: entity.name,
+      label: entity.name,
+      className: entity.class,
+      bar: bar(entity.neha?.controlMs ?? 0, top),
+      cells: [
+        { text: seconds(entity.neha?.controlMs ?? 0) },
+        percent(entity.neha?.controlMs ?? 0, enc.duration),
+        count((entity.neha?.controls ?? []).reduce((n, control) => n + control.applied, 0))
+      ],
+      inspect: entity.name
+    }))
+  };
 }
 
 export function tankPlayerView(entity: Entity): TabView {
@@ -272,6 +548,10 @@ export function tankPlayerView(entity: Entity): TabView {
   const shields = taken?.shields ?? [];
   const top = Math.max(0, ...skills.map((skill) => skill.damage));
   const topShield = Math.max(0, ...shields.map((shield) => shield.absorbed));
+  const shieldsGiven = entity.neha?.shieldsGiven ?? [];
+  const topGiven = Math.max(0, ...shieldsGiven.map((row) => row.absorbed));
+  const controls = entity.neha?.controls ?? [];
+  const topControl = Math.max(0, ...controls.map((control) => control.time_ms));
   return view(
     [
       {
@@ -301,21 +581,56 @@ export function tankPlayerView(entity: Entity): TabView {
       },
       {
         key: "shields",
-        title: "Barriers",
+        title: `Barriers on ${entity.name}`,
         columns: [
           { label: "Absorbed", tooltip: "Damage the barrier took", wide: true },
           { label: "Share", tooltip: "Share of the damage this player took" },
           { label: "Hits", tooltip: "Hits it took a share of" }
         ],
         rows: shields.map((shield) => ({
-          key: String(shield.skill.id),
+          key: `${shield.skill.id}-${shield.caster ?? ""}`,
           label: shield.skill.name,
+          sub: shield.by ? `by ${shield.by}` : undefined,
           bar: bar(shield.absorbed, topShield),
           cells: [amount(shield.absorbed), percent(shield.absorbed, taken?.damage ?? 0), count(shield.hits)]
         }))
+      },
+      {
+        key: "shields-given",
+        title: `Barriers cast by ${entity.name}`,
+        note: `${short(entity.neha?.absorbedGiven ?? 0)} absorbed`,
+        columns: [
+          { label: "Absorbed", tooltip: "Damage the barrier took off hits on that player", wide: true },
+          { label: "Share", tooltip: "Share of what this player's barriers took" },
+          { label: "Hits", tooltip: "Hits it took a share of" }
+        ],
+        rows: shieldsGiven.map((row) => ({
+          key: `${row.skill.id}-${row.player}`,
+          label: row.skill.name,
+          sub: `on ${row.player_name}`,
+          bar: bar(row.absorbed, topGiven),
+          cells: [amount(row.absorbed), percent(row.absorbed, entity.neha?.absorbedGiven ?? 0), count(row.hits)]
+        }))
+      },
+      {
+        key: "controls",
+        title: `Control on ${entity.name}`,
+        note: `${seconds(entity.neha?.controlMs ?? 0)} in all, overlaps once`,
+        columns: [
+          { label: "Kind", tooltip: "What the effect does", wide: true },
+          { label: "Time", tooltip: "Time it was on" },
+          { label: "Times", tooltip: "Times it was applied" }
+        ],
+        rows: controls.map((control) => ({
+          key: `${control.id}-${control.by ?? ""}`,
+          label: control.name,
+          sub: control.by ?? undefined,
+          bar: bar(control.time_ms, topControl),
+          cells: [{ text: control.kind }, { text: seconds(control.time_ms) }, count(control.applied)]
+        }))
       }
     ],
-    `No damage taken by ${entity.name} in this fight.`
+    `Nothing hit, shielded or controlled ${entity.name} in this fight.`
   );
 }
 
@@ -325,8 +640,24 @@ export function bossView(enc: Encounter): TabView {
   const effects = enc.neha?.bossEffects ?? [];
   const top = Math.max(0, ...skills.map((skill) => skill.damage));
   const boss = enc.currentBoss?.name || enc.currentBossName || "the boss";
+  const interrupts = enc.neha?.interrupts ?? [];
   return view(
     [
+      {
+        key: "interrupts",
+        title: "Interrupted casts",
+        note: interrupts.length === 1 ? "1 enemy cast cut short" : `${interrupts.length} enemy casts cut short`,
+        columns: [{ label: "At", tooltip: "Fight time the cast was cut short" }],
+        rows: [...interrupts]
+          .sort((a, b) => a.at_ms - b.at_ms)
+          .map((cut, i) => ({
+            key: `${cut.actor}-${cut.at_ms}-${i}`,
+            label: cut.skill.name,
+            sub: cut.source,
+            bar: 0,
+            cells: [{ text: clock(cut.at_ms) }]
+          }))
+      },
       {
         key: "enemy-skills",
         title: "Enemy skills",
