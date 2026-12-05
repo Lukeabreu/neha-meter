@@ -45,9 +45,21 @@
   "bundle": {
     "active": true,
     "category": "Utility",
+    "createUpdaterArtifacts": true,
     "licenseFile": "../LICENSE",
     "targets": [
       "nsis"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzMzVFMjAyRDEwRDcwNUYKUldSZmNBM1JBdUkxSS9yL0RtT2MvdXZ1cGtzM2dnQ0J0dWpMd211UUxTVU0wTmIrNCt3Z3BKaWEK",
+      "endpoints": [
+        "https://github.com/Lukeabreu/neha-meter/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
