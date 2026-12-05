@@ -13,6 +13,7 @@
 - skill table: Multi-hit, Extra hits and DoT columns can be turned on in the settings, and the Hits value shows DoT ticks and evaded hits when you hover it
 - player list: a Perfect column next to Crit, and Double and HPS columns that can be turned on in the settings; HPS stays hidden when nobody healed
 - mini meter: the player info can show crit / perfect / double instead of the damage share
+- class colours now default to the ones the game uses on its party frames; a colour you picked yourself stays, and names and numbers on the bars have a dark edge so they stay readable on the brighter colours
 - the DPS and damage share numbers now glide to each new value instead of jumping between hits; sorting and bars still follow the exact numbers
 
 #### BUG FIXES

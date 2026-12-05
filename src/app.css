@@ -195,3 +195,11 @@
     --accent-900: theme(--color-orange-900);
   }
 }
+
+/* The row text falls under 3:1 on the brightest class colours, and a bar only covers part of its
+   row, so the text keeps its colour and gets a dark edge that reads on the bar and beside it. */
+@utility bar-text {
+  text-shadow:
+    0 0 2px rgb(0 0 0 / 0.9),
+    0 1px 1px rgb(0 0 0 / 0.75);
+}

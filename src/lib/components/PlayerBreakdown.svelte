@@ -59,7 +59,7 @@
   </tr>
 </thead>
 
-<tbody class="relative z-10">
+<tbody class="bar-text relative z-10">
   {#if entity.entityType !== EntityType.ESTHER}
     <tr class="h-7 px-2 py-1 text-xxs {settings.app.general.underlineHovered ? 'hover:underline' : ''}">
       <td class="pl-1">

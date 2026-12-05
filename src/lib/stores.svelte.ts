@@ -7,7 +7,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { readable } from "svelte/store";
 
 import { saveSettings } from "./api";
-import { defaultAion2ClassColors } from "./neha/classes";
+import { defaultAion2ClassColors, migrateClassColors } from "./neha/classes";
 import { defaultSettings, mergeSettings, mergeWithDefaultSettings, type AppSettings } from "./settings";
 import type { NinevehConnectionInfo } from "./types";
 
@@ -44,7 +44,7 @@ class Settings {
         this.lockUpdate = true;
         if (classColors) {
           try {
-            const colors = JSON.parse(classColors);
+            const colors = migrateClassColors(JSON.parse(classColors));
             for (const [key, value] of Object.entries(colors)) {
               if (typeof value === "string" && Object.hasOwn(this.classColors, key)) {
                 this.classColors[key] = value;

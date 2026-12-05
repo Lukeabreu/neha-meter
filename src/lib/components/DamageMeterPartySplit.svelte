@@ -99,7 +99,7 @@
           <DamageMeterHeader {enc} sortable={party.sortable ?? true} />
         </tr>
       </thead>
-      <tbody class="relative z-10 text-neutral-200">
+      <tbody class="bar-text relative z-10 text-neutral-200">
         {#each party.members as member (member.entity.name)}
           {@const clickable = ![EntityType.DARK_GRENADE, EntityType.NPC_BONUS, EntityType.ATROPINE].includes(
             member.entity.entityType
