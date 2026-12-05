@@ -626,9 +626,9 @@ mod tests {
     fn hit(target: u8, actor: u8, damage: u8) -> Vec<u8> {
         let mut payload = vec![target, 4, 0, actor];
         payload.extend(11_020_345u32.to_le_bytes());
-        payload.extend([0, 1]);
+        payload.extend([5, 2]);
         payload.extend([0; 8]);
-        payload.extend([7, damage]);
+        payload.extend([7, damage, 0, 0]);
         frame([0x04, 0x38], &payload)
     }
 

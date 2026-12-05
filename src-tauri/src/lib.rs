@@ -187,6 +187,9 @@ fn demo_damage(timestamp_ms: u64, source: Player, skill: Skill, tick: u64) -> Co
             2 => Some(HitPosition::Front),
             _ => None,
         },
+        guaranteed_critical: false,
+        cast_id: None,
+        over_time: false,
     }
 }
 

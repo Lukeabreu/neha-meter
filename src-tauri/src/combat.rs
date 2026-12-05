@@ -109,6 +109,7 @@ impl CombatFeed {
                     }
                 }
                 CombatRecord::Party(party) => self.join(party),
+                CombatRecord::Despawn(_) => {}
             }
         }
         self.flush(&mut hits);
@@ -290,6 +291,9 @@ impl CombatFeed {
                 HitSide::Back => HitPosition::Back,
                 HitSide::Front => HitPosition::Front,
             }),
+            guaranteed_critical: neha_catalog::guaranteed_critical(damage.raw_skill_id),
+            cast_id: damage.cast_id,
+            over_time: damage.over_time,
         })
     }
 }
@@ -380,6 +384,8 @@ mod tests {
                 over_time: false,
                 extra_hits: 3,
                 extra_hit_damage: 900,
+                cast_id: Some(41),
+                actor_heal: 0,
             }),
         )
     }
@@ -539,6 +545,34 @@ mod tests {
         assert_eq!(event.damage, 1_234);
         assert!(event.critical);
         assert_eq!(event.position, Some(HitPosition::Back));
+    }
+
+    #[test]
+    fn hit_carries_its_cast_its_tick_flag_and_whether_it_was_bound_to_crit() {
+        let (mut feed, events) = feed();
+        let (_, guaranteed) = skill_hit(300, 11_170_040);
+        let (_, CombatRecord::Damage(tick)) = skill_hit(300, 11_020_345) else {
+            unreachable!()
+        };
+        feed.apply([
+            (10, guaranteed),
+            (
+                11,
+                CombatRecord::Damage(DamageRecord {
+                    over_time: true,
+                    cast_id: None,
+                    ..tick
+                }),
+            ),
+        ]);
+
+        let flags: Vec<(bool, Option<u32>, bool)> = events
+            .next_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| (event.guaranteed_critical, event.cast_id, event.over_time))
+            .collect();
+        assert_eq!(flags, [(true, Some(41), false), (false, None, true)]);
     }
 
     #[test]

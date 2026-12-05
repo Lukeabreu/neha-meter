@@ -271,6 +271,9 @@ mod tests {
             damage,
             critical: false,
             position: None,
+            guaranteed_critical: false,
+            cast_id: None,
+            over_time: false,
         }
     }
 
