@@ -117,6 +117,10 @@ pub struct CombatFeed {
     bosses: HashMap<u32, Boss>,
     // A summoned actor is never a row: its hits are its owner's, named by the spawn.
     summons: HashMap<u32, String>,
+    // The local player's name when no identity frame gave it: the owner of a summon that
+    // appeared in the instant the local actor used a skill.
+    local_name: Option<String>,
+    last_local_use_ms: Option<u64>,
     // Until the local player is known nobody can be told apart from a stranger, so
     // nothing is decided: the records wait and are replayed in order once it is known.
     held: VecDeque<(u64, CombatRecord)>,
@@ -149,6 +153,8 @@ impl CombatFeed {
             party: HashSet::new(),
             bosses: HashMap::new(),
             summons: HashMap::new(),
+            local_name: None,
+            last_local_use_ms: None,
             held: VecDeque::new(),
             held_dropped: 0,
             healed: 0,
@@ -229,7 +235,7 @@ impl CombatFeed {
                     );
                     hits.extend(hit);
                 }
-                CombatRecord::Spawn(spawn) => self.spawn(&spawn),
+                CombatRecord::Spawn(spawn) => self.spawn(timestamp_ms, &spawn),
                 CombatRecord::Health(health) => self.health(timestamp_ms, health, &mut hits),
                 CombatRecord::Party(party) => self.join(party),
                 CombatRecord::Despawn(despawn) => {
@@ -247,6 +253,9 @@ impl CombatFeed {
                 CombatRecord::Map(map) => {
                     if self.map != Some(map.map_id) {
                         log::info!("combat: map {} after {:?}", map.map_id, self.map);
+                        if self.map.is_some() {
+                            self.forget_actors();
+                        }
                         self.map = Some(map.map_id);
                         self.emit(
                             &mut hits,
@@ -271,7 +280,12 @@ impl CombatFeed {
                     }
                 }
                 CombatRecord::PartyProfile(profile) => self.profile(&profile),
-                CombatRecord::Buff(_) | CombatRecord::SkillUse(_) => {}
+                CombatRecord::SkillUse(skill_use) => {
+                    if self.local == Some(skill_use.actor_id) {
+                        self.last_local_use_ms = Some(timestamp_ms);
+                    }
+                }
+                CombatRecord::Buff(_) => {}
             }
         }
         self.flush(&mut hits);
@@ -649,9 +663,21 @@ impl CombatFeed {
         );
     }
 
-    fn spawn(&mut self, spawn: &SpawnRecord) {
+    fn spawn(&mut self, timestamp_ms: u64, spawn: &SpawnRecord) {
         match &spawn.owner {
             Some(owner) => {
+                let unnamed_local = self
+                    .local
+                    .is_some_and(|local| !self.actors.contains_key(&local));
+                let cast_now = self.last_local_use_ms == Some(timestamp_ms);
+                if unnamed_local
+                    && cast_now
+                    && self.local_name.is_none()
+                    && self.actor_named(owner).is_none()
+                {
+                    log::info!("combat: local player is {owner}, owner of a summon it just cast");
+                    self.local_name = Some(owner.clone());
+                }
                 self.summons.insert(spawn.actor_id, owner.clone());
             }
             None => {
@@ -765,7 +791,26 @@ impl CombatFeed {
     }
 
     // The local player first: two characters of other servers may share a name.
+    // Actor ids are handed out again in the next map. The local player and the party's
+    // names stay: they are the same people, and their identities come again with the map.
+    fn forget_actors(&mut self) {
+        let local = self.local;
+        let forgotten = self.actors.len();
+        self.actors.retain(|actor_id, _| Some(*actor_id) == local);
+        self.skill_classes
+            .retain(|actor_id, _| Some(*actor_id) == local);
+        self.vitals.retain(|actor_id, _| Some(*actor_id) == local);
+        self.summons.clear();
+        self.party_actors.clear();
+        self.powered.retain(|actor_id| Some(*actor_id) == local);
+        self.stagger_hits.clear();
+        log::info!("combat: new map, {forgotten} actor identities and the summon links forgotten");
+    }
+
     fn actor_named(&self, name: &str) -> Option<u32> {
+        if self.local_name.as_deref() == Some(name) {
+            return self.local;
+        }
         let local = self.local.filter(|local| {
             self.actors
                 .get(local)
@@ -898,7 +943,7 @@ fn class_of_skill(raw_skill_id: u32) -> Option<Class> {
 mod tests {
     use neha_protocol::{
         CombatPowerRecord, DespawnRecord, HealthRecord, MapRecord, PartyMember, PartyProfileRecord,
-        PartyRecord, SpawnRecord,
+        PartyRecord, SkillUseRecord, SpawnRecord,
     };
 
     use super::*;
@@ -2264,5 +2309,57 @@ mod tests {
         feed.apply([profile("Mira", None, 236_902)]);
 
         assert_eq!(powers(&events.others()), [(302, Some(236_902))]);
+    }
+
+    fn local_skill_use(timestamp_ms: u64, actor_id: u32) -> (u64, CombatRecord) {
+        (
+            timestamp_ms,
+            CombatRecord::SkillUse(SkillUseRecord {
+                actor_id,
+                skill_id: 16_120_000,
+                raw_skill_id: 16_120_010,
+                cast_id: 9,
+                target_id: 0,
+            }),
+        )
+    }
+
+    #[test]
+    fn summon_cast_by_a_local_player_known_only_by_its_stats_frame_is_its_own() {
+        let (mut feed, events) = feed();
+        let (_, summoned) = summon(600, "Neha");
+        let (_, stranger) = summon(601, "Nyla");
+        feed.apply([
+            (5, CombatRecord::LocalActor(300)),
+            local_skill_use(10, 300),
+            (10, summoned),
+            (20, stranger),
+            hit(30, 600, 9_001, 120),
+            hit(30, 601, 9_001, 130),
+        ]);
+
+        assert_eq!(events.sources(), [300]);
+    }
+
+    #[test]
+    fn change_of_map_forgets_who_an_actor_id_was() {
+        let (mut feed, events) = feed();
+        let map = |timestamp_ms, map_id| (timestamp_ms, CombatRecord::Map(MapRecord { map_id }));
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael"]),
+            summon(600, "Kael"),
+            map(5, 600_013),
+            map(6, 1),
+            hit(10, 301, 9_001, 100),
+            hit(10, 600, 9_001, 100),
+            hit(10, 300, 9_001, 100),
+        ]);
+
+        assert_eq!(
+            events.sources(),
+            [300],
+            "the ids of the last map name nobody in this one"
+        );
     }
 }
