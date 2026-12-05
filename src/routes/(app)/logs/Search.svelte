@@ -78,7 +78,7 @@
         type="text"
         maxlength="128"
         bind:value={search}
-        class="block w-80 rounded-lg border border-neutral-600 bg-neutral-800 px-8 text-sm text-neutral-300 placeholder-neutral-500 focus:border-accent-500 focus:ring-0"
+        class="block w-96 rounded-lg border border-neutral-600 bg-neutral-800 px-8 text-sm text-neutral-300 placeholder-neutral-500 focus:border-accent-500 focus:ring-0"
         placeholder="Search by boss or player name, 3 letters or more"
         aria-label="Search by boss or player name, 3 letters or more"
         oninput={handleSearchInput}

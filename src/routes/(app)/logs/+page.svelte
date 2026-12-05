@@ -58,7 +58,7 @@
     try {
       const [list, unfiltered, otherChoice] = await Promise.all([
         loadEncountersPreview(criteria),
-        total(withoutDisplaySettings(criteria)),
+        total(withoutDisplaySettings(criteria, encounterFilter.kind)),
         total(otherCharacterChoice(criteria, localPlayer))
       ]);
       // A slower answer to an older question must not replace a newer one.
@@ -177,7 +177,7 @@
   let hiddenNotice = $derived(
     hiddenFightsNotice(hidden, {
       minDuration: encounterFilter.minDuration,
-      raidsOnly: encounterFilter.kind !== "dummy" && settings.app.general.showRaidsOnly
+      raidsOnly: encounterFilter.kind === "all" && settings.app.general.showRaidsOnly
     })
   );
 </script>

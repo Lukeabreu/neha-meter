@@ -109,10 +109,14 @@ function countOnly(criteria: FightCriteria, filter: Partial<FightCriteria["filte
   return { ...criteria, page: 1, pageSize: 1, filter: { ...criteria.filter, ...filter } };
 }
 
-/** The list without the two display settings; null when neither is hiding anything. */
-export function withoutDisplaySettings(criteria: FightCriteria): FightCriteria | null {
-  if (criteria.filter.minDuration <= 0 && !criteria.filter.raidsOnly) return null;
-  return countOnly(criteria, { minDuration: 0, raidsOnly: false });
+/**
+ * The list without the two display settings; null when neither is hiding anything. Leaving
+ * dummy runs out by choosing "Bosses only" is a filter, not a setting, and stays.
+ */
+export function withoutDisplaySettings(criteria: FightCriteria, kind: FightKind): FightCriteria | null {
+  const raidsOnly = kind === "bosses";
+  if (criteria.filter.minDuration <= 0 && criteria.filter.raidsOnly === raidsOnly) return null;
+  return countOnly(criteria, { minDuration: 0, raidsOnly });
 }
 
 /**

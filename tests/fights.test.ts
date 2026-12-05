@@ -78,16 +78,22 @@ test("training dummy asks for dummy runs alone, whatever the boss and raid filte
 
 test("the count without the display settings is asked only when one of them is on", () => {
   const criteria = fightCriteria(filter({ page: 3, favorite: true }), options);
-  const unfiltered = withoutDisplaySettings(criteria);
+  const unfiltered = withoutDisplaySettings(criteria, "all");
   assert.equal(unfiltered?.filter.minDuration, 0);
   assert.equal(unfiltered?.filter.raidsOnly, false);
   assert.equal(unfiltered?.filter.favorite, true);
   assert.equal(unfiltered?.page, 1);
   assert.equal(unfiltered?.pageSize, 1);
   assert.equal(
-    withoutDisplaySettings(fightCriteria(filter({ minDuration: 0 }), { pageSize: 10, raidsOnly: false })),
+    withoutDisplaySettings(fightCriteria(filter({ minDuration: 0 }), { pageSize: 10, raidsOnly: false }), "all"),
     null
   );
+});
+
+test("choosing bosses only is not counted as a setting that hides fights", () => {
+  const bosses = filter({ kind: "bosses" });
+  assert.equal(withoutDisplaySettings(fightCriteria(bosses, options), "bosses")?.filter.raidsOnly, true);
+  assert.equal(withoutDisplaySettings(fightCriteria({ ...bosses, minDuration: 0 }, options), "bosses"), null);
 });
 
 test("the other choice of characters flips the character filter", () => {
