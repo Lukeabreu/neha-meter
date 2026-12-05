@@ -13,9 +13,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use encounter::{Boss, Encounter, Enrage, Observed};
+use encounter::{Boss, Encounter, Enrage, MapView, Observed, StaggerGauge};
 use neha_core::{
-    CombatEvent, EncounterOrigin, EncounterSnapshot, HitPosition, Player, Skill, TargetKind,
+    BossPace, CombatEvent, EncounterOrigin, EncounterSnapshot, HitPosition, MeterStatus, Player,
+    PlayerSnapshot, Skill, TargetKind,
 };
 use serde::Serialize;
 use tauri::{
@@ -36,6 +37,15 @@ const DEMO_BOSS_CODE: u32 = 2_320_218;
 const DEMO_BOSS_HP: u64 = 4_500_000;
 const DEMO_REST_TICKS: u64 = 50;
 const DEMO_LOSSY_TICKS: std::ops::Range<u64> = 100..125;
+// The dungeon the demo boss lives in.
+const DEMO_MAP: (u32, &str) = (600_013, "Urugugu Canyon");
+const DEMO_COMBAT_POWER: [u64; 4] = [257_757, 241_310, 236_902, 198_455];
+const DEMO_STAGGER_MAX: u32 = 1_800;
+const DEMO_STAGGERED_TICKS: u64 = 25;
+const DEMO_LOCKED_TICKS: u64 = 40;
+// Mira is down for these ticks of every pull, then raised.
+const DEMO_DEAD_TICKS: std::ops::Range<u64> = 300..340;
+const DEMO_DYING_PLAYER: usize = 2;
 // Bursts of hits are folded into one snapshot per interval; the first hit after a quiet
 // spell is still emitted at once.
 const FEED_MIN_INTERVAL: Duration = Duration::from_millis(100);
@@ -82,7 +92,7 @@ impl AppState {
             .as_ref()
             .map(|capture| capture.totals().state(encounter.started_at_ms(&snapshot)));
         MeterUpdate {
-            snapshot,
+            snapshot: EncounterView::new(snapshot, encounter),
             local_player: self
                 .local_player
                 .lock()
@@ -94,8 +104,67 @@ impl AppState {
             enrage,
             dummy: encounter.dummy(),
             capture,
+            map: encounter.map().cloned(),
         }
     }
+}
+
+/// The encounter's snapshot, with what the meter knows of each player besides damage.
+#[derive(Debug, Clone, Serialize)]
+struct EncounterView {
+    origin: EncounterOrigin,
+    status: MeterStatus,
+    started_at_ms: Option<u64>,
+    duration_ms: u64,
+    total_damage: u64,
+    total_boss_damage: u64,
+    total_dps: f64,
+    boss_pace: Option<BossPace>,
+    players: Vec<PlayerView>,
+}
+
+impl EncounterView {
+    fn new(snapshot: EncounterSnapshot, encounter: &Encounter) -> Self {
+        let started_at_ms = snapshot.started_at_ms;
+        Self {
+            origin: snapshot.origin,
+            status: snapshot.status,
+            started_at_ms,
+            duration_ms: snapshot.duration_ms,
+            total_damage: snapshot.total_damage,
+            total_boss_damage: snapshot.total_boss_damage,
+            total_dps: snapshot.total_dps,
+            boss_pace: snapshot.boss_pace,
+            players: snapshot
+                .players
+                .into_iter()
+                .map(|stats| {
+                    let state = encounter.player_state(stats.player.id, started_at_ms);
+                    PlayerView {
+                        stats,
+                        deaths: state.deaths,
+                        dead: state.dead_since_ms.is_some(),
+                        dead_since_ms: state.dead_since_ms,
+                        stagger: state.stagger,
+                        combat_power: state.combat_power,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PlayerView {
+    #[serde(flatten)]
+    stats: PlayerSnapshot,
+    deaths: u32,
+    dead: bool,
+    /// When the current death happened, on the clock of `duration_ms`.
+    dead_since_ms: Option<u64>,
+    /// What this player's hits took off the boss's stagger gauge.
+    stagger: u64,
+    combat_power: Option<u64>,
 }
 
 /// What the frontend receives: the encounter, the name its "you" row is matched by,
@@ -104,7 +173,7 @@ impl AppState {
 #[derive(Debug, Clone, Serialize)]
 struct MeterUpdate {
     #[serde(flatten)]
-    snapshot: EncounterSnapshot,
+    snapshot: EncounterView,
     local_player: Option<String>,
     ended: bool,
     boss: Option<Boss>,
@@ -113,6 +182,7 @@ struct MeterUpdate {
     enrage: Option<Enrage>,
     dummy: bool,
     capture: Option<live::CaptureState>,
+    map: Option<MapView>,
 }
 
 /// A boss fight on a loop: a pull, the kill, a short rest, the next pull.
@@ -124,12 +194,22 @@ struct DemoEncounter {
     boss_hp: u64,
     rest: u64,
     hits: [u32; 4],
+    stagger_left: u32,
+    // The tick the gauge broke or locked at.
+    staggered_at: Option<u64>,
+    locked_at: Option<u64>,
 }
 
 impl DemoEncounter {
     /// Plays one tick into `encounter` and returns the capture state to show with it.
     fn step(&mut self, encounter: &mut Encounter, now: u64) -> live::CaptureState {
         self.tick += 1;
+        if self.tick == 1 {
+            encounter.change_map(DEMO_MAP.0, Some(DEMO_MAP.1.to_owned()));
+            for (player, combat_power) in demo_players().iter().zip(DEMO_COMBAT_POWER) {
+                encounter.set_combat_power(player.id, combat_power);
+            }
+        }
         if self.boss_hp == 0 {
             if self.rest > 0 {
                 self.rest -= 1;
@@ -138,6 +218,9 @@ impl DemoEncounter {
             self.pulls += 1;
             self.boss_hp = DEMO_BOSS_HP;
             self.fight_tick = 0;
+            self.stagger_left = DEMO_STAGGER_MAX;
+            self.staggered_at = None;
+            self.locked_at = None;
         }
         self.fight_tick += 1;
         let boss = Boss {
@@ -147,10 +230,22 @@ impl DemoEncounter {
             max_hp: DEMO_BOSS_HP,
             npc_code: DEMO_BOSS_CODE,
             dummy: false,
+            stagger: Some(self.gauge()),
         };
+        if self.fight_tick == 1 {
+            encounter.combat(&boss, true, now);
+        }
+        let dying = demo_players()[DEMO_DYING_PLAYER].id;
+        if self.fight_tick == DEMO_DEAD_TICKS.start {
+            encounter.death(dying, now);
+        } else if self.fight_tick == DEMO_DEAD_TICKS.end {
+            encounter.revive(dying);
+        }
+        self.recover_gauge(encounter, boss.id);
         for event in self.next_events(now) {
             encounter.observe(now, Some(&boss));
             self.boss_hp = self.boss_hp.saturating_sub(event.damage);
+            self.take_stagger(encounter, boss.id, &event);
             encounter.apply(event);
         }
         encounter.health(boss.id, self.boss_hp, now);
@@ -160,14 +255,56 @@ impl DemoEncounter {
         self.capture(now)
     }
 
+    fn gauge(&self) -> StaggerGauge {
+        StaggerGauge {
+            left: self.stagger_left,
+            max: DEMO_STAGGER_MAX,
+            locked: self.locked_at.is_some(),
+            broken: self.staggered_at.is_some(),
+        }
+    }
+
+    // Staggered for a while, then the gauge comes back full and locked for a while.
+    fn recover_gauge(&mut self, encounter: &mut Encounter, boss_id: u64) {
+        let since = |at: Option<u64>| at.map(|at| self.fight_tick - at);
+        if since(self.staggered_at).is_some_and(|ticks| ticks >= DEMO_STAGGERED_TICKS) {
+            self.staggered_at = None;
+            self.locked_at = Some(self.fight_tick);
+            self.stagger_left = DEMO_STAGGER_MAX;
+        } else if since(self.locked_at).is_some_and(|ticks| ticks >= DEMO_LOCKED_TICKS) {
+            self.locked_at = None;
+        } else {
+            return;
+        }
+        encounter.stagger(boss_id, self.gauge(), 0, None);
+    }
+
+    fn take_stagger(&mut self, encounter: &mut Encounter, boss_id: u64, event: &CombatEvent) {
+        if event.over_time || self.staggered_at.is_some() || self.locked_at.is_some() {
+            return;
+        }
+        let drop = (5 * event.source.id).min(u64::from(self.stagger_left));
+        self.stagger_left -= u32::try_from(drop).unwrap_or(self.stagger_left);
+        if self.stagger_left == 0 {
+            self.staggered_at = Some(self.fight_tick);
+        }
+        encounter.stagger(boss_id, self.gauge(), drop, Some(event.source.id));
+    }
+
     fn next_events(&mut self, now: u64) -> Vec<CombatEvent> {
         let players = demo_players();
+        let dead = DEMO_DEAD_TICKS.contains(&self.fight_tick);
+        let up = |index: usize| !(dead && index == DEMO_DYING_PLAYER);
         let first = (self.tick as usize - 1) % players.len();
-        let mut events = vec![self.hit(now, first, self.tick)];
-        if self.tick.is_multiple_of(3) {
-            events.push(self.hit(now, (first + 1) % players.len(), self.tick + 5));
+        let mut events = Vec::new();
+        if up(first) {
+            events.push(self.hit(now, first, self.tick));
         }
-        if self.tick.is_multiple_of(5) {
+        let second = (first + 1) % players.len();
+        if self.tick.is_multiple_of(3) && up(second) {
+            events.push(self.hit(now, second, self.tick + 5));
+        }
+        if self.tick.is_multiple_of(5) && up(DEMO_DYING_PLAYER) {
             let [_, _, ranger, _] = players;
             events.push(CombatEvent {
                 damage: 300 + (self.tick % 7) * 40,
@@ -730,43 +867,10 @@ fn run_feed(
             let mut hit_seen = false;
             let mut changed = false;
             for message in std::iter::once(first).chain(incoming.try_iter()) {
-                match message {
-                    combat::FeedMessage::Hits(hits) => {
-                        for hit in hits {
-                            match encounter.observe(hit.timestamp_ms, hit.boss.as_ref()) {
-                                Observed::Held => continue,
-                                // The windows restart their clocks on the idle-to-active
-                                // change, so they are shown the cleared meter before the
-                                // first new hit.
-                                Observed::Fresh => updates.push(state.update(&encounter)),
-                                Observed::Running => {}
-                            }
-                            hit_seen = true;
-                            if let Some(event) = hit.event
-                                && !paused
-                            {
-                                encounter.apply(event);
-                                applied += 1;
-                            }
-                        }
-                    }
-                    combat::FeedMessage::BossHealth {
-                        timestamp_ms,
-                        id,
-                        hp,
-                    } => changed |= encounter.health(id, hp, timestamp_ms),
-                    combat::FeedMessage::BossDespawn {
-                        timestamp_ms,
-                        id,
-                        died,
-                    } => changed |= encounter.despawn(id, died, timestamp_ms),
-                    combat::FeedMessage::HealsLeftOut(healed) => encounter.leave_out_heals(healed),
-                    combat::FeedMessage::LocalPlayer(name) => {
-                        if let Ok(mut local_player) = state.local_player.lock() {
-                            *local_player = Some(name);
-                        }
-                    }
-                }
+                let seen = apply_message(state, &mut encounter, message, paused, &mut updates);
+                hit_seen |= seen.hit;
+                changed |= seen.changed;
+                applied += seen.applied;
             }
             if hit_seen {
                 quiet_at = Some(Instant::now() + encounter.idle_window());
@@ -788,6 +892,97 @@ fn run_feed(
         emit(update);
     }
     applied
+}
+
+#[derive(Debug, Default)]
+struct Applied {
+    /// Something showed the fight is going on.
+    hit: bool,
+    /// What the windows show changed.
+    changed: bool,
+    applied: u64,
+}
+
+/// Applies one message of the capture to the encounter. `updates` gets the states the
+/// windows must see before the message's own, such as the cleared meter of a new fight.
+fn apply_message(
+    state: &AppState,
+    encounter: &mut Encounter,
+    message: combat::FeedMessage,
+    paused: bool,
+    updates: &mut Vec<MeterUpdate>,
+) -> Applied {
+    let mut seen = Applied::default();
+    match message {
+        combat::FeedMessage::Hits(hits) => {
+            for hit in hits {
+                match encounter.observe(hit.timestamp_ms, hit.boss.as_ref()) {
+                    Observed::Held => continue,
+                    // The windows restart their clocks on the idle-to-active
+                    // change, so they are shown the cleared meter before the
+                    // first new hit.
+                    Observed::Fresh => updates.push(state.update(encounter)),
+                    Observed::Running => {}
+                }
+                seen.hit = true;
+                if let Some(event) = hit.event
+                    && !paused
+                {
+                    encounter.apply(event);
+                    seen.applied += 1;
+                }
+            }
+        }
+        combat::FeedMessage::BossHealth {
+            timestamp_ms,
+            id,
+            hp,
+        } => seen.changed |= encounter.health(id, hp, timestamp_ms),
+        combat::FeedMessage::BossDespawn {
+            timestamp_ms,
+            id,
+            died,
+        } => seen.changed |= encounter.despawn(id, died, timestamp_ms),
+        combat::FeedMessage::HealsLeftOut(healed) => encounter.leave_out_heals(healed),
+        combat::FeedMessage::BossCombat {
+            timestamp_ms,
+            boss,
+            in_combat,
+        } => match encounter.combat(&boss, in_combat, timestamp_ms) {
+            Some(Observed::Fresh) => {
+                updates.push(state.update(encounter));
+                seen.hit = true;
+            }
+            Some(_) => {
+                seen.changed = true;
+                seen.hit |= in_combat;
+            }
+            None => {}
+        },
+        // The map table is not in the catalog yet: only the id goes out.
+        combat::FeedMessage::Map { id, .. } => {
+            encounter.change_map(id, None);
+            seen.changed = true;
+        }
+        combat::FeedMessage::Death { timestamp_ms, id } => {
+            seen.changed |= encounter.death(id, timestamp_ms);
+        }
+        combat::FeedMessage::Revive { id, .. } => seen.changed |= encounter.revive(id),
+        combat::FeedMessage::Wipe { .. } => seen.changed |= encounter.wipe(),
+        combat::FeedMessage::Stagger {
+            id,
+            gauge,
+            drop,
+            by,
+            ..
+        } => seen.changed |= encounter.stagger(id, gauge, drop, by),
+        combat::FeedMessage::LocalPlayer(name) => {
+            if let Ok(mut local_player) = state.local_player.lock() {
+                *local_player = Some(name);
+            }
+        }
+    }
+    seen
 }
 
 fn end_encounter(state: &AppState) -> Option<MeterUpdate> {
@@ -907,6 +1102,7 @@ mod tests {
             max_hp: 1_000,
             npc_code: 2_320_218,
             dummy: false,
+            stagger: None,
         }
     }
 
@@ -1245,6 +1441,12 @@ mod tests {
             let snapshot = encounter.snapshot(now);
             let (time_to_kill, enrage) = encounter.outlook(&snapshot, now);
             let skills = || snapshot.players.iter().flat_map(|player| &player.skills);
+            let players = || {
+                snapshot
+                    .players
+                    .iter()
+                    .map(|player| encounter.player_state(player.player.id, snapshot.started_at_ms))
+            };
             let checks = [
                 ("time to kill", time_to_kill.is_some()),
                 (
@@ -1269,7 +1471,45 @@ mod tests {
                     "tick",
                     skills().any(|skill| skill.skill.id == 105 && skill.uses > 0),
                 ),
+                (
+                    "death",
+                    players().any(|state| state.deaths > 0 && state.dead_since_ms.is_some()),
+                ),
+                (
+                    "revive",
+                    players().any(|state| state.deaths > 0 && state.dead_since_ms.is_none()),
+                ),
+                (
+                    "stagger per player",
+                    players().any(|state| state.stagger > 0),
+                ),
+                (
+                    "stagger broken",
+                    encounter
+                        .boss()
+                        .and_then(|boss| boss.stagger)
+                        .is_some_and(|gauge| gauge.broken),
+                ),
+                (
+                    "stagger locked",
+                    encounter
+                        .boss()
+                        .and_then(|boss| boss.stagger)
+                        .is_some_and(|gauge| gauge.locked),
+                ),
+                (
+                    "map name",
+                    encounter.map().is_some_and(|map| map.name.is_some()),
+                ),
+                (
+                    "combat power",
+                    players().all(|state| state.combat_power.is_some()),
+                ),
             ];
+            assert!(
+                !encounter.ended() || encounter.cleared(),
+                "every demo fight is a kill"
+            );
             seen.extend(
                 checks
                     .into_iter()
@@ -1278,7 +1518,7 @@ mod tests {
             );
         }
 
-        assert_eq!(seen.len(), 8, "only seen: {seen:?}");
+        assert_eq!(seen.len(), 15, "only seen: {seen:?}");
     }
 
     #[test]
@@ -1353,5 +1593,82 @@ mod tests {
         assert_eq!(cleared.snapshot.status, MeterStatus::Idle);
         assert_eq!(cleared.boss.as_ref().map(|boss| boss.id), Some(AULDOR));
         assert!(!cleared.ended);
+    }
+
+    #[test]
+    fn boss_combat_flag_opens_the_fight_and_a_wipe_closes_it_as_a_try() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                hit(1_000, 50),
+                combat::FeedMessage::BossCombat {
+                    timestamp_ms: 2_000,
+                    boss: boss(AULDOR),
+                    in_combat: true,
+                },
+                boss_hit(2_100, 100, AULDOR),
+                combat::FeedMessage::Death {
+                    timestamp_ms: 2_500,
+                    id: 1,
+                },
+                combat::FeedMessage::Wipe {
+                    timestamp_ms: 2_500,
+                },
+            ],
+        );
+
+        let last = updates.last().unwrap();
+        assert!(last.ended);
+        assert!(!last.cleared);
+        assert_eq!(last.snapshot.total_damage, 100);
+        let player = &last.snapshot.players[0];
+        assert_eq!((player.deaths, player.dead), (1, true));
+        assert_eq!(player.dead_since_ms, Some(400));
+    }
+
+    #[test]
+    fn update_carries_the_map_the_stagger_and_the_player_state_in_the_contract_shape() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                combat::FeedMessage::Map {
+                    timestamp_ms: 500,
+                    id: 600_013,
+                },
+                boss_hit(1_000, 100, AULDOR),
+                combat::FeedMessage::Stagger {
+                    timestamp_ms: 1_000,
+                    id: AULDOR,
+                    gauge: StaggerGauge {
+                        left: 1_790,
+                        max: 1_800,
+                        locked: false,
+                        broken: false,
+                    },
+                    drop: 10,
+                    by: Some(1),
+                },
+            ],
+        );
+
+        let json = serde_json::to_value(updates.last().unwrap()).unwrap();
+        assert_eq!(
+            json["map"],
+            serde_json::json!({ "id": 600_013, "name": null })
+        );
+        assert_eq!(
+            json["boss"]["stagger"],
+            serde_json::json!({ "left": 1_790, "max": 1_800, "locked": false, "broken": false })
+        );
+        let player = &json["players"][0];
+        assert_eq!(player["stagger"], 10);
+        assert_eq!(player["deaths"], 0);
+        assert_eq!(player["dead"], false);
+        assert_eq!(player["dead_since_ms"], serde_json::Value::Null);
+        assert_eq!(player["combat_power"], serde_json::Value::Null);
+        assert_eq!(player["damage"], 100);
+        assert!(json.get("total_damage").is_some());
     }
 }

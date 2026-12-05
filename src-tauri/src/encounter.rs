@@ -1,9 +1,10 @@
-//! Splits the stream of hits into encounters. A boss fight opens with the first hit on
-//! the boss and closes when the boss dies or the fight goes quiet; anything else is over
-//! after a longer quiet spell, and the next hit starts a fresh encounter. A training
-//! dummy opens an encounter like a boss but ends only like a common one.
+//! Splits the stream of hits into encounters. A boss fight opens when the boss enters
+//! combat or takes its first hit, and closes when the boss dies, leaves combat, the party
+//! wipes, the map changes or the fight goes quiet; anything else is over after a longer
+//! quiet spell, and the next hit starts a fresh encounter. A training dummy opens an
+//! encounter like a boss but ends only like a common one.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use neha_catalog::BossRage;
 use neha_core::{
@@ -21,6 +22,33 @@ pub struct Boss {
     pub npc_code: u32,
     #[serde(skip)]
     pub dummy: bool,
+    /// `None` for a boss without a gauge.
+    pub stagger: Option<StaggerGauge>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StaggerGauge {
+    pub left: u32,
+    pub max: u32,
+    /// Hits take nothing off the gauge for now.
+    pub locked: bool,
+    /// The gauge ran out and the boss is staggered.
+    pub broken: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MapView {
+    pub id: u32,
+    pub name: Option<String>,
+}
+
+/// What the meter knows of a player besides its damage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerState {
+    pub deaths: u32,
+    pub dead_since_ms: Option<u64>,
+    pub stagger: u64,
+    pub combat_power: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -83,6 +111,13 @@ pub struct Encounter {
     rage: Option<BossRage>,
     cleared_at_ms: Option<u64>,
     heals_left_out: u64,
+    deaths: HashMap<u64, u32>,
+    stagger: HashMap<u64, u64>,
+    stagger_unattributed: u64,
+    // These outlive an encounter.
+    dead: HashMap<u64, u64>,
+    combat_power: HashMap<u64, u64>,
+    map: Option<MapView>,
 }
 
 impl Encounter {
@@ -102,11 +137,44 @@ impl Encounter {
             rage: None,
             cleared_at_ms: None,
             heals_left_out: 0,
+            deaths: HashMap::new(),
+            stagger: HashMap::new(),
+            stagger_unattributed: 0,
+            dead: HashMap::new(),
+            combat_power: HashMap::new(),
+            map: None,
         }
     }
 
     /// Notes when a hit happened and on which boss, whether or not it ends up counted.
     pub fn observe(&mut self, timestamp_ms: u64, boss: Option<&Boss>) -> Observed {
+        self.engage(timestamp_ms, boss, "its first hit")
+    }
+
+    /// A boss entered or left combat. Entering opens its fight like a first hit; leaving
+    /// ends it, a kill when the boss is dead and a try when it is alive (it reset).
+    pub fn combat(&mut self, boss: &Boss, in_combat: bool, timestamp_ms: u64) -> Option<Observed> {
+        if in_combat {
+            return Some(self.engage(timestamp_ms, Some(boss), "its combat flag"));
+        }
+        if self.ended
+            || self
+                .boss
+                .as_ref()
+                .is_none_or(|current| current.id != boss.id)
+        {
+            return None;
+        }
+        if boss.hp == 0 {
+            return self
+                .health(boss.id, 0, timestamp_ms)
+                .then_some(Observed::Running);
+        }
+        self.close_try("the boss left combat alive (reset)");
+        Some(Observed::Running)
+    }
+
+    fn engage(&mut self, timestamp_ms: u64, boss: Option<&Boss>, signal: &str) -> Observed {
         if boss.is_none() && self.holds_result(timestamp_ms) {
             return Observed::Held;
         }
@@ -135,7 +203,7 @@ impl Encounter {
         let shown = self.has_hits() || self.ended || self.boss.is_some();
         self.reset();
         if let Some(boss) = boss {
-            self.pull(boss, timestamp_ms);
+            self.pull(boss, timestamp_ms, signal);
         }
         if shown {
             Observed::Fresh
@@ -144,7 +212,7 @@ impl Encounter {
         }
     }
 
-    fn pull(&mut self, boss: &Boss, timestamp_ms: u64) {
+    fn pull(&mut self, boss: &Boss, timestamp_ms: u64, signal: &str) {
         self.pulled_at_ms = Some(timestamp_ms);
         self.boss = Some(boss.clone());
         if boss.dummy {
@@ -159,7 +227,7 @@ impl Encounter {
         self.rage = neha_catalog::boss_rage(boss.npc_code);
         match self.rage {
             Some(rage) => log::info!(
-                "encounter: boss fight started: {} actor={} npc={} hp={}/{} rage={}s disputed={}",
+                "encounter: boss fight started by {signal}: {} actor={} npc={} hp={}/{} rage={}s disputed={}",
                 boss.name,
                 boss.id,
                 boss.npc_code,
@@ -169,13 +237,138 @@ impl Encounter {
                 rage.disputed
             ),
             None => log::info!(
-                "encounter: boss fight started: {} actor={} npc={} hp={}/{}, no rage time known",
+                "encounter: boss fight started by {signal}: {} actor={} npc={} hp={}/{}, no rage time known",
                 boss.name,
                 boss.id,
                 boss.npc_code,
                 boss.hp,
                 boss.max_hp
             ),
+        }
+    }
+
+    /// Ends a running boss fight with its boss alive.
+    fn close_try(&mut self, reason: &str) {
+        let Some(boss) = self.boss.as_ref() else {
+            return;
+        };
+        if !self.has_hits() {
+            log::info!(
+                "encounter: boss fight dropped, {reason}, nobody counted hit {} actor={}",
+                boss.name,
+                boss.id
+            );
+            self.boss = None;
+            return;
+        }
+        log::info!(
+            "encounter: boss try, {reason}: {} actor={} hp={}/{} deaths={} stagger_unattributed={} heals_left_out={}",
+            boss.name,
+            boss.id,
+            boss.hp,
+            boss.max_hp,
+            self.deaths.values().sum::<u32>(),
+            self.stagger_unattributed,
+            self.heals_left_out
+        );
+        self.ended = true;
+    }
+
+    fn boss_fight_running(&self) -> bool {
+        !self.ended
+            && self
+                .boss
+                .as_ref()
+                .is_some_and(|boss| !boss.dummy && boss.hp > 0)
+    }
+
+    /// The local player was placed in another map, which ends what was running there.
+    pub fn change_map(&mut self, id: u32, name: Option<String>) -> bool {
+        let left = self.map.as_ref().map(|map| map.id);
+        self.map = Some(MapView { id, name });
+        if left.is_none_or(|left| left == id) || self.ended {
+            return false;
+        }
+        if self.boss_fight_running() {
+            self.close_try("the map changed");
+            return true;
+        }
+        let ended = self.has_hits() || self.boss.is_some();
+        if self.has_hits() {
+            log::info!(
+                "encounter: ended, the map changed, heals_left_out={}",
+                self.heals_left_out
+            );
+            self.ended = true;
+        } else {
+            self.boss = None;
+        }
+        ended
+    }
+
+    pub fn map(&self) -> Option<&MapView> {
+        self.map.as_ref()
+    }
+
+    pub fn death(&mut self, id: u64, timestamp_ms: u64) -> bool {
+        self.dead.insert(id, timestamp_ms);
+        if !self.ended {
+            *self.deaths.entry(id).or_default() += 1;
+        }
+        true
+    }
+
+    pub fn revive(&mut self, id: u64) -> bool {
+        self.dead.remove(&id).is_some()
+    }
+
+    /// Everybody in the party is dead: a boss fight is over at once, as a try.
+    pub fn wipe(&mut self) -> bool {
+        if !self.boss_fight_running() {
+            return false;
+        }
+        self.close_try("the party wiped");
+        true
+    }
+
+    /// The gauge of a boss moved by `drop`, taken off by player `by` when known.
+    pub fn stagger(&mut self, id: u64, gauge: StaggerGauge, drop: u64, by: Option<u64>) -> bool {
+        if self.ended {
+            return false;
+        }
+        let Some(boss) = self.boss.as_mut().filter(|boss| boss.id == id) else {
+            return false;
+        };
+        boss.stagger = Some(gauge);
+        match by {
+            Some(player) => *self.stagger.entry(player).or_default() += drop,
+            None => self.stagger_unattributed += drop,
+        }
+        if gauge.broken {
+            log::info!(
+                "encounter: boss staggered: {} actor={} stagger_unattributed={}",
+                boss.name,
+                boss.id,
+                self.stagger_unattributed
+            );
+        }
+        true
+    }
+
+    pub fn set_combat_power(&mut self, id: u64, combat_power: u64) {
+        self.combat_power.insert(id, combat_power);
+    }
+
+    /// Deaths, stagger and combat power of a player; `dead_since_ms` counts from `start_ms`.
+    pub fn player_state(&self, id: u64, start_ms: Option<u64>) -> PlayerState {
+        PlayerState {
+            deaths: self.deaths.get(&id).copied().unwrap_or_default(),
+            dead_since_ms: self
+                .dead
+                .get(&id)
+                .map(|&at| at.saturating_sub(start_ms.unwrap_or(at))),
+            stagger: self.stagger.get(&id).copied().unwrap_or_default(),
+            combat_power: self.combat_power.get(&id).copied(),
         }
     }
 
@@ -203,12 +396,14 @@ impl Encounter {
         }
         let snapshot = self.meter.snapshot(0);
         log::info!(
-            "encounter: boss killed: {} actor={} damage={} duration_ms={} players={} heals_left_out={}",
+            "encounter: boss killed: {} actor={} damage={} duration_ms={} players={} deaths={} stagger_unattributed={} heals_left_out={}",
             boss.name,
             boss.id,
             snapshot.total_damage,
             snapshot.duration_ms,
             snapshot.players.len(),
+            self.deaths.values().sum::<u32>(),
+            self.stagger_unattributed,
             self.heals_left_out
         );
         if self.has_hits() {
@@ -245,19 +440,7 @@ impl Encounter {
             );
             return self.health(id, 0, timestamp_ms);
         }
-        log::info!(
-            "encounter: boss left alive, the fight ends as a try: {} actor={} hp={}/{} heals_left_out={}",
-            boss.name,
-            boss.id,
-            boss.hp,
-            boss.max_hp,
-            self.heals_left_out
-        );
-        if self.has_hits() {
-            self.ended = true;
-        } else {
-            self.boss = None;
-        }
+        self.close_try("the boss left the world alive");
         true
     }
 
@@ -278,6 +461,9 @@ impl Encounter {
         self.rage = None;
         self.cleared_at_ms = None;
         self.heals_left_out = 0;
+        self.deaths.clear();
+        self.stagger.clear();
+        self.stagger_unattributed = 0;
     }
 
     pub fn ended(&self) -> bool {
@@ -461,6 +647,7 @@ mod tests {
             max_hp: 1_000,
             npc_code: AULDOR_CODE,
             dummy: false,
+            stagger: None,
         }
     }
 
@@ -933,5 +1120,196 @@ mod tests {
         assert_eq!(feed(&mut encounter, 1_600, 7), Observed::Fresh);
         assert_eq!(feed(&mut encounter, 2_099, 7), Observed::Running);
         assert_eq!(feed(&mut encounter, 2_599, 7), Observed::Fresh);
+    }
+
+    fn auldor_at(hp: u64) -> Boss {
+        Boss {
+            hp,
+            ..boss(AULDOR, "Divine Auldor")
+        }
+    }
+
+    fn gauge(left: u32, broken: bool) -> StaggerGauge {
+        StaggerGauge {
+            left,
+            max: 1_800,
+            locked: false,
+            broken,
+        }
+    }
+
+    #[test]
+    fn combat_flag_opens_the_boss_fight_before_the_first_hit() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+
+        let opened = encounter.combat(&auldor_at(1_000), true, 2_000);
+        assert_eq!(opened, Some(Observed::Fresh));
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 0);
+        assert_eq!(
+            feed_boss(&mut encounter, 2_150, 300, AULDOR),
+            Observed::Running
+        );
+        assert_eq!(
+            encounter.combat(&auldor_at(990), true, 2_200),
+            Some(Observed::Running),
+            "the flag again on the running fight changes nothing"
+        );
+    }
+
+    #[test]
+    fn boss_leaving_combat_alive_is_a_try_and_the_next_pull_a_fresh_fight() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.combat(&auldor_at(1_000), true, 1_000);
+        feed_boss(&mut encounter, 1_100, 300, AULDOR);
+        encounter.health(AULDOR, 700, 1_100);
+
+        assert!(encounter.combat(&auldor_at(700), false, 5_000).is_some());
+        assert!(encounter.ended());
+        assert!(!encounter.cleared());
+        assert_eq!(
+            encounter.combat(&auldor_at(1_000), true, 9_000),
+            Some(Observed::Fresh)
+        );
+        assert!(!encounter.ended());
+    }
+
+    #[test]
+    fn boss_leaving_combat_at_zero_health_is_a_kill() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+
+        assert!(encounter.combat(&auldor_at(0), false, 2_000).is_some());
+        assert!(encounter.cleared());
+        assert_eq!(encounter.combat(&auldor_at(0), false, 2_050), None);
+    }
+
+    #[test]
+    fn other_boss_leaving_combat_does_not_end_the_fight() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+
+        assert_eq!(encounter.combat(&boss(RAUR, "Raur"), false, 2_000), None);
+        assert!(!encounter.ended());
+    }
+
+    #[test]
+    fn change_of_map_ends_a_boss_fight_as_a_try() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        assert!(
+            !encounter.change_map(600_013, None),
+            "the first map ends nothing"
+        );
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+
+        assert!(!encounter.change_map(600_013, None), "the same map again");
+        assert!(!encounter.ended());
+        assert!(encounter.change_map(1, Some("Tutorial Map".to_owned())));
+        assert!(encounter.ended());
+        assert!(!encounter.cleared());
+        assert_eq!(
+            encounter.map(),
+            Some(&MapView {
+                id: 1,
+                name: Some("Tutorial Map".to_owned())
+            })
+        );
+    }
+
+    #[test]
+    fn change_of_map_ends_a_common_encounter() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.change_map(600_013, None);
+        feed(&mut encounter, 1_000, 100);
+
+        assert!(encounter.change_map(1, None));
+        assert!(encounter.ended());
+    }
+
+    #[test]
+    fn wipe_ends_a_boss_fight_at_once_as_a_try() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+        assert!(!encounter.wipe(), "no boss, nothing to wipe on");
+
+        feed_boss(&mut encounter, 2_000, 300, AULDOR);
+        assert!(encounter.wipe());
+        assert!(encounter.ended());
+        assert!(!encounter.cleared());
+        assert!(!encounter.wipe());
+    }
+
+    #[test]
+    fn wipe_on_a_training_dummy_changes_nothing() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.observe(1_000, Some(&scarecrow()));
+        encounter.apply(boss_hit(1_000, 500));
+
+        assert!(!encounter.wipe());
+        assert!(!encounter.ended());
+    }
+
+    #[test]
+    fn deaths_count_in_the_running_encounter_and_dead_since_follows_its_clock() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+        encounter.death(1, 4_000);
+
+        let state = encounter.player_state(1, Some(1_000));
+        assert_eq!((state.deaths, state.dead_since_ms), (1, Some(3_000)));
+        assert!(encounter.revive(1));
+        assert_eq!(encounter.player_state(1, Some(1_000)).dead_since_ms, None);
+        encounter.death(1, 6_000);
+        assert_eq!(encounter.player_state(1, Some(1_000)).deaths, 2);
+
+        encounter.health(AULDOR, 0, 7_000);
+        encounter.revive(1);
+        encounter.death(1, 8_000);
+        let after = encounter.player_state(1, Some(1_000));
+        assert_eq!(after.deaths, 2, "a death after the kill is not the fight's");
+        assert!(after.dead_since_ms.is_some());
+    }
+
+    #[test]
+    fn dead_state_outlives_the_encounter_and_deaths_do_not() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+        encounter.death(1, 2_000);
+        encounter.health(AULDOR, 0, 3_000);
+
+        feed_boss(&mut encounter, 70_000, 100, RAUR);
+        let state = encounter.player_state(1, Some(70_000));
+        assert_eq!(state.deaths, 0);
+        assert_eq!(state.dead_since_ms, Some(0));
+    }
+
+    #[test]
+    fn stagger_is_credited_per_player_and_moves_the_boss_gauge() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 300, AULDOR);
+
+        assert!(encounter.stagger(AULDOR, gauge(1_790, false), 10, Some(1)));
+        assert!(encounter.stagger(AULDOR, gauge(1_780, false), 10, None));
+        assert!(encounter.stagger(AULDOR, gauge(0, true), 1_780, Some(1)));
+        assert!(!encounter.stagger(RAUR, gauge(100, false), 5, Some(1)));
+
+        assert_eq!(encounter.player_state(1, None).stagger, 1_790);
+        assert_eq!(encounter.stagger_unattributed, 10);
+        assert_eq!(
+            encounter.boss().and_then(|boss| boss.stagger),
+            Some(gauge(0, true))
+        );
+    }
+
+    #[test]
+    fn combat_power_is_kept_across_encounters() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        encounter.set_combat_power(1, 257_757);
+        feed(&mut encounter, 1_000, 100);
+        encounter.reset();
+
+        assert_eq!(encounter.player_state(1, None).combat_power, Some(257_757));
+        assert_eq!(encounter.player_state(2, None).combat_power, None);
     }
 }
