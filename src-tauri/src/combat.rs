@@ -61,6 +61,8 @@ pub struct CombatFeed {
     // characters of the same name apart.
     party: HashSet<String>,
     bosses: HashMap<u32, Boss>,
+    // A summoned actor is never a row: its hits are its owner's, named by the spawn.
+    summons: HashMap<u32, String>,
     // Until the local player is known nobody can be told apart from a stranger, so
     // nothing is decided: the records wait and are replayed in order once it is known.
     held: VecDeque<(u64, CombatRecord)>,
@@ -78,6 +80,7 @@ impl CombatFeed {
             local: None,
             party: HashSet::new(),
             bosses: HashMap::new(),
+            summons: HashMap::new(),
             held: VecDeque::new(),
             held_dropped: 0,
             healed: 0,
@@ -261,6 +264,14 @@ impl CombatFeed {
     }
 
     fn spawn(&mut self, spawn: &SpawnRecord) {
+        match &spawn.owner {
+            Some(owner) => {
+                self.summons.insert(spawn.actor_id, owner.clone());
+            }
+            None => {
+                self.summons.remove(&spawn.actor_id);
+            }
+        }
         let unowned = spawn.owner.is_none();
         let npc = unowned.then(|| neha_catalog::npc(spawn.npc_code)).flatten();
         let dummy = unowned && neha_catalog::training_dummy(spawn.npc_code);
@@ -305,6 +316,7 @@ impl CombatFeed {
             return None;
         }
         self.skill_classes.remove(&id);
+        self.summons.remove(&id);
         if let Some(actor) = self.actors.remove(&id) {
             log::info!(
                 "combat: despawn actor={id} name={} died={}",
@@ -355,6 +367,20 @@ impl CombatFeed {
         self.local == Some(actor_id) || self.actors.contains_key(&actor_id)
     }
 
+    // The local player first: two characters of other servers may share a name.
+    fn actor_named(&self, name: &str) -> Option<u32> {
+        let local = self.local.filter(|local| {
+            self.actors
+                .get(local)
+                .is_some_and(|actor| actor.name == name)
+        });
+        local.or_else(|| {
+            self.actors
+                .iter()
+                .find_map(|(id, actor)| (actor.name == name).then_some(*id))
+        })
+    }
+
     fn counts(&self, actor_id: u32, actor: Option<&Actor>) -> bool {
         self.local == Some(actor_id)
             || actor.is_some_and(|actor| self.party.contains(&actor.name))
@@ -367,25 +393,26 @@ impl CombatFeed {
         damage: &DamageRecord,
         on_boss: bool,
     ) -> Option<CombatEvent> {
-        let actor = self.actors.get(&damage.actor_id);
-        if !self.counts(damage.actor_id, actor) {
+        let source = match self.summons.get(&damage.actor_id) {
+            Some(owner) => self.actor_named(owner)?,
+            None => damage.actor_id,
+        };
+        let actor = self.actors.get(&source);
+        if !self.counts(source, actor) {
             return None;
         }
         if let Some(class) = class_of_skill(damage.raw_skill_id) {
-            self.skill_classes.insert(damage.actor_id, class);
+            self.skill_classes.insert(source, class);
         }
         let class = actor
             .and_then(|actor| actor.job)
             .and_then(class_of_job)
-            .or_else(|| self.skill_classes.get(&damage.actor_id).copied());
+            .or_else(|| self.skill_classes.get(&source).copied());
         Some(CombatEvent {
             timestamp_ms,
             source: Player {
-                id: u64::from(damage.actor_id),
-                name: actor.map_or_else(
-                    || format!("#{}", damage.actor_id),
-                    |actor| actor.name.clone(),
-                ),
+                id: u64::from(source),
+                name: actor.map_or_else(|| format!("#{source}"), |actor| actor.name.clone()),
                 class_id: class.map(|(id, _)| id),
                 class_name: class.map_or(UNKNOWN_CLASS, |(_, name)| name).to_owned(),
             },
@@ -1101,6 +1128,60 @@ mod tests {
         ]);
 
         assert_eq!(events.bosses(), [(None, true)]);
+    }
+
+    fn summon(actor_id: u32, owner: &str) -> (u64, CombatRecord) {
+        let (timestamp_ms, CombatRecord::Spawn(spawn)) = spawn(actor_id, MINION_CODE, false) else {
+            unreachable!()
+        };
+        (
+            timestamp_ms,
+            CombatRecord::Spawn(SpawnRecord {
+                owner: Some(owner.to_owned()),
+                ..spawn
+            }),
+        )
+    }
+
+    #[test]
+    fn summon_hits_belong_to_its_owner_and_a_stranger_summon_is_not_counted() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael"]),
+            identity(700, "Nyla", 8, false),
+            summon(600, "Kael"),
+            summon(601, "Neha"),
+            summon(602, "Nyla"),
+            hit(10, 600, 9_001, 100),
+            hit(11, 601, 9_001, 200),
+            hit(12, 602, 9_001, 400),
+        ]);
+
+        let sources: Vec<(u64, String, u64)> = events
+            .next_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| (event.source.id, event.source.name, event.damage))
+            .collect();
+        assert_eq!(
+            sources,
+            [(301, "Kael".to_owned(), 100), (300, "Neha".to_owned(), 200)]
+        );
+    }
+
+    #[test]
+    fn despawned_summon_frees_its_id() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            summon(600, "Neha"),
+            despawn(600, false),
+            spawn(600, MINION_CODE, false),
+            hit(10, 600, 9_001, 100),
+        ]);
+
+        assert_eq!(events.sources(), Vec::<u64>::new());
     }
 
     #[test]
