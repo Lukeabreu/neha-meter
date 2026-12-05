@@ -1,4 +1,11 @@
-import type { NehaBossPace, NehaBossStagger, NehaCapture, NehaEnrage, NehaMap } from "./neha/types";
+import type {
+  NehaBossPace,
+  NehaBossStagger,
+  NehaCapture,
+  NehaEnrage,
+  NehaHitOutcomes,
+  NehaMap
+} from "./neha/types";
 
 // Fields the Aion 2 backend sends that have no slot in the upstream shapes. All optional:
 // saved encounters and older backends do not carry them.
@@ -16,11 +23,15 @@ export interface NehaEntityExtras {
   guaranteedCrits: number;
   rolledCritRate: number | null;
   stagger: NehaBossStagger | null;
+  outcomes?: NehaHitOutcomes;
+  healing?: number;
+  hps?: number;
 }
 
 export interface NehaSkillExtras {
   guaranteedCrits: number;
   averageIntervalMs: number | null;
+  outcomes?: NehaHitOutcomes;
 }
 
 export interface EncounterEvent {

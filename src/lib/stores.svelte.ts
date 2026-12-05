@@ -95,6 +95,10 @@ class Settings {
         this.app.meter.stagger = true;
         localStorage.setItem("deathsStaggerOffered", "1");
       }
+      // "buff" was the support buff summary of the mini meter, which is gone.
+      if (this.app.mini.info === "buff") {
+        this.app.mini.info = "damage";
+      }
       updateClassColors(localStorage.getItem("classColors"));
       updateSyncSettings(localStorage.getItem("syncSettings"));
       updateVersion(localStorage.getItem("version"));

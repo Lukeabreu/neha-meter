@@ -1,5 +1,29 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.5
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### NEW
+
+- skill table: new Perfect, Double and Parried columns show how many of a skill's direct hits were perfect, dealt double damage, or were parried or blocked by the target; hover a value for the count
+- skill table: Multi-hit, Extra hits and DoT columns can be turned on in the settings, and the Hits value shows DoT ticks and evaded hits when you hover it
+- player list: a Perfect column next to Crit, and Double and HPS columns that can be turned on in the settings; HPS stays hidden when nobody healed
+- mini meter: the player info can show crit / perfect / double instead of the damage share
+- the DPS and damage share numbers now glide to each new value instead of jumping between hits; sorting and bars still follow the exact numbers
+
+#### BUG FIXES
+
+- the settings for the support buff columns, which had nothing to show, are replaced by the new ones
+- the meter no longer writes "Command not found" errors to the log for personal best, window blur and start with Windows, which are not available yet
+
+---
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.4
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">

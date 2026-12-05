@@ -10,7 +10,21 @@ export interface NehaSkill {
   name: string;
 }
 
-export interface NehaSkillSnapshot {
+// Counters of how hits landed. All optional: older backends and saved encounters do not send them.
+// extra_damage and dot_damage are already inside damage.
+export interface NehaHitOutcomes {
+  perfect_hits?: number;
+  double_hits?: number;
+  parried_hits?: number;
+  evaded_hits?: number;
+  multi_hits?: number;
+  extra_hits?: number;
+  extra_damage?: number;
+  dot_hits?: number;
+  dot_damage?: number;
+}
+
+export interface NehaSkillSnapshot extends NehaHitOutcomes {
   skill: NehaSkill;
   damage: number;
   hits: number;
@@ -26,7 +40,7 @@ export interface NehaSkillSnapshot {
   average_interval_ms?: number | null;
 }
 
-export interface NehaPlayerSnapshot {
+export interface NehaPlayerSnapshot extends NehaHitOutcomes {
   player: NehaPlayer;
   damage: number;
   boss_damage: number;
@@ -48,6 +62,8 @@ export interface NehaPlayerSnapshot {
   dead_since_ms?: number | null;
   stagger?: number;
   combat_power?: number | null;
+  healing?: number;
+  hps?: number;
 }
 
 export interface NehaBossStagger {

@@ -8,13 +8,14 @@
   import { EntityState } from "#lib/entity.svelte.ts";
   import { settings } from "#lib/stores.svelte.ts";
   import type { Entity } from "#lib/types.ts";
-  import { customRound, getClassIcon } from "#lib/utils.ts";
+  import { getClassIcon } from "#lib/utils.ts";
 
   import { previewNdpsDelta } from "./preview";
 
   let { entity, enc, width }: { entity: Entity; enc: EncounterState; width: number } = $props();
 
   let state = new EntityState(entity, enc);
+  state.easeDisplay();
   $effect(() => {
     state.entity = entity;
     state.encounter = enc;
@@ -30,15 +31,11 @@
   });
 </script>
 
-{#snippet buffSummary()}
-  <span class="">
-    {customRound(
-      (state.entity.damageStats.buffedBySupport / state.damageDealtWithoutSpecialOrHa) * 100,
-      0
-    )}/{customRound(
-      (state.entity.damageStats.debuffedBySupport / state.damageDealtWithoutSpecialOrHa) * 100,
-      0
-    )}/{customRound((state.entity.damageStats.buffedByIdentity / state.damageDealtWithoutSpecialOrHa) * 100, 0)}
+{#snippet outcomeSummary()}
+  <span>
+    {Math.round(Number(state.critPercentage))}/{state.perfectRate == null
+      ? "-"
+      : Math.round(state.perfectRate)}/{state.doubleRate == null ? "-" : Math.round(state.doubleRate)}
   </span>
 {/snippet}
 
@@ -60,13 +57,13 @@
   <div>
     {@render damageValue(state.dpsString)}
   </div>
-  {#if settings.app.mini.info === "damage"}
+  {#if settings.app.mini.info === "outcomes"}
+    <div class="truncate">
+      {@render outcomeSummary()}
+    </div>
+  {:else}
     <div>
       {@render percentValue(state.damagePercentage)}
-    </div>
-  {:else if settings.app.mini.info === "buff"}
-    <div class="truncate">
-      {@render buffSummary()}
     </div>
   {/if}
 </div>

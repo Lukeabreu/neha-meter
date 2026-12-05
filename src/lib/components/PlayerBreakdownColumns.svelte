@@ -3,11 +3,11 @@
   import { EntityState } from "#lib/entity.svelte.js";
   import { SkillState } from "#lib/skill.svelte.js";
   import { settings } from "#lib/stores.svelte.js";
-  import { abbreviateNumber, abbreviateNumberSplit, customRound, isSupportSpec } from "#lib/utils.ts";
+  import { abbreviateNumberSplit, customRound, isSupportSpec } from "#lib/utils.ts";
   import { hyperAwakeningIds } from "#lib/utils/buffs.ts";
 
   import QuickTooltip from "./QuickTooltip.svelte";
-  import { damageValue, percentValue } from "./Snippets.svelte";
+  import { damageValue, dotValue, extraHitsValue, percentValue, rateTooltip, rateValue } from "./Snippets.svelte";
 
   export function getSortedBreakdownColumns(isSupport: boolean): LogColumn<EntityState, SkillState>[] {
     if (!isSupport) return playerBreakdownColumns;
@@ -25,19 +25,6 @@
       value: damage,
       valueTooltip: damageTooltip,
       supportPriority: 4
-    },
-
-    // Unbuffed damage dealt
-    {
-      show(enc) {
-        if (!enc.encounter.curSettings.breakdown.unbuffedDamage) return false;
-        return enc.anyUnbuffedDamage;
-      },
-      headerText: "uDMG",
-      headerTooltip: "Unbuffed Damage Dealt (damage dealt excluding buffs or debuffs from the support)",
-      value: unbuffedDamage,
-      valueTooltip: unbuffedDamageTooltip,
-      supportPriority: 7
     },
 
     // Neutral damage
@@ -75,19 +62,6 @@
       value: dps,
       valueTooltip: dpsTooltip,
       supportPriority: 5
-    },
-
-    // Unbuffed DPS
-    {
-      show(enc) {
-        if (!enc.encounter.curSettings.breakdown.unbuffedDps) return false;
-        return enc.anyUnbuffedDamage;
-      },
-      headerText: "uDPS",
-      headerTooltip: "Unbuffed Damage per second (DPS excluding buffs or debuffs from the support)",
-      value: unbuffedDps,
-      valueTooltip: unbuffedDpsTooltip,
-      supportPriority: 8
     },
 
     // Neutral DPS
@@ -174,6 +148,28 @@
       width: "w-14"
     },
 
+    // Perfect %
+    {
+      show(enc) {
+        return enc.encounter.curSettings.breakdown.perfectRate && enc.anyPerfect;
+      },
+      headerText: "PERF",
+      headerTooltip: "Perfect %: direct hits that were perfect",
+      value: perfectPct,
+      valueTooltip: perfectTooltip
+    },
+
+    // Double %
+    {
+      show(enc) {
+        return enc.encounter.curSettings.breakdown.doubleRate && enc.anyDouble;
+      },
+      headerText: "DBL",
+      headerTooltip: "Double %: direct hits that dealt double damage",
+      value: doublePct,
+      valueTooltip: doubleTooltip
+    },
+
     // Front Attack %
     {
       show(enc) {
@@ -236,48 +232,26 @@
       width: "w-14"
     },
 
-    // Support Buff %
+    // Parried %
     {
       show(enc) {
-        return enc.encounter.curSettings.breakdown.percentBuffBySup && enc.anySupportBuff;
+        return enc.encounter.curSettings.breakdown.parriedRate && enc.anyParried;
       },
-      headerText: "Buff%",
-      headerTooltip: "% Damage buffed by Support Atk. Power Buff",
-      value: buffPct,
-      valueTooltip: null
+      headerText: "PARRY",
+      headerTooltip: "Parried %: direct hits the target parried or blocked",
+      value: parriedPct,
+      valueTooltip: parriedTooltip
     },
 
-    // Brand %
+    // Multi-hit %
     {
       show(enc) {
-        return enc.encounter.curSettings.breakdown.percentBrand && enc.anySupportBrand;
+        return enc.encounter.curSettings.breakdown.multiRate && enc.anyMulti;
       },
-      headerText: "B%",
-      headerTooltip: "% Damage buffed by Brand",
-      value: brandPct,
-      valueTooltip: null
-    },
-
-    // Iden %
-    {
-      show(enc) {
-        return enc.encounter.curSettings.breakdown.percentIdentityBySup && enc.anySupportIdentity;
-      },
-      headerText: "Iden%",
-      headerTooltip: "% Damage buffed by Support Identity",
-      value: idenPct,
-      valueTooltip: null
-    },
-
-    // T%
-    {
-      show(enc) {
-        return enc.encounter.curSettings.breakdown.percentHatBySup && enc.anySupportHat;
-      },
-      headerText: "T%",
-      headerTooltip: "% Damage buffed by Support Hyper Awakening Skill (T Skill)",
-      value: tSkillPct,
-      valueTooltip: null
+      headerText: "MULTI",
+      headerTooltip: "Multi-hit %: direct hits that carried extra hits",
+      value: multiPct,
+      valueTooltip: multiTooltip
     },
 
     // APH
@@ -322,6 +296,30 @@
       headerTooltip: "Skill Max Cast Damage",
       value: maxCast,
       valueTooltip: maxCastTooltip
+    },
+
+    // Extra hits
+    {
+      show(enc) {
+        return enc.encounter.curSettings.breakdown.extraHits && enc.anyExtraHits;
+      },
+      headerText: "EXTRA",
+      headerTooltip: "Extra hits: how many, and their damage (already counted in DMG)",
+      value: extraHits,
+      valueTooltip: extraHitsTooltip,
+      width: "w-18"
+    },
+
+    // Damage over time
+    {
+      show(enc) {
+        return enc.encounter.curSettings.breakdown.dot && enc.anyDot;
+      },
+      headerText: "DoT",
+      headerTooltip: "Damage over time: its damage (already counted in DMG) and the number of ticks",
+      value: dot,
+      valueTooltip: dotTooltip,
+      width: "w-18"
     },
 
     // Casts
@@ -486,6 +484,66 @@
   {/if}
 {/snippet}
 
+{#snippet perfectPct(state: SkillState)}
+  {@render rateValue(state.perfectRate)}
+{/snippet}
+
+{#snippet perfectTooltip(state: SkillState)}
+  {@render rateTooltip(state.outcomes?.perfect_hits, state.directHits)}
+{/snippet}
+
+{#snippet doublePct(state: SkillState)}
+  {@render rateValue(state.doubleRate)}
+{/snippet}
+
+{#snippet doubleTooltip(state: SkillState)}
+  {@render rateTooltip(state.outcomes?.double_hits, state.directHits)}
+{/snippet}
+
+{#snippet parriedPct(state: SkillState)}
+  {@render rateValue(state.parriedRate)}
+{/snippet}
+
+{#snippet parriedTooltip(state: SkillState)}
+  {@render rateTooltip(state.outcomes?.parried_hits, state.directHits)}
+{/snippet}
+
+{#snippet multiPct(state: SkillState)}
+  {@render rateValue(state.multiRate)}
+{/snippet}
+
+{#snippet multiTooltip(state: SkillState)}
+  {@render rateTooltip(state.outcomes?.multi_hits, state.directHits)}
+{/snippet}
+
+{#snippet extraHits(state: SkillState)}
+  {@render extraHitsValue(state.outcomes?.extra_hits, state.outcomes?.extra_damage)}
+{/snippet}
+
+{#snippet extraHitsTooltip(state: SkillState)}
+  {@const damage = state.outcomes?.extra_damage ?? 0}
+  {#if state.outcomes?.extra_hits}
+    {state.outcomes.extra_hits.toLocaleString()} extra hits, {damage.toLocaleString()} damage{#if state.skill.totalDamage > 0}
+      &nbsp;({customRound((damage / state.skill.totalDamage) * 100)}% of the skill){/if}
+  {:else}
+    N/A
+  {/if}
+{/snippet}
+
+{#snippet dot(state: SkillState)}
+  {@render dotValue(state.outcomes?.dot_damage, state.outcomes?.dot_hits)}
+{/snippet}
+
+{#snippet dotTooltip(state: SkillState)}
+  {@const damage = state.outcomes?.dot_damage ?? 0}
+  {#if damage > 0 || state.outcomes?.dot_hits}
+    {(state.outcomes?.dot_hits ?? 0).toLocaleString()} ticks, {damage.toLocaleString()} damage{#if state.skill.totalDamage > 0}
+      &nbsp;({customRound((damage / state.skill.totalDamage) * 100)}% of the skill){/if}
+  {:else}
+    N/A
+  {/if}
+{/snippet}
+
 {#snippet faPct(state: SkillState)}
   {#if state.skill.special || state.skill.isHyperAwakening || hyperAwakeningIds.has(state.skill.id)}
     -
@@ -530,46 +588,6 @@
     Raw Back Attack
     {@render percentValue(state.baPercentage)}
   </span>
-{/snippet}
-
-{#snippet buffPct(state: SkillState)}
-  {#if state.skill.special || state.skill.isHyperAwakening || hyperAwakeningIds.has(state.skill.id)}
-    -
-  {:else if state.skill.totalDamage > 0}
-    {@render percentValue(customRound((state.skill.buffedBySupport / state.skill.totalDamage) * 100))}
-  {:else}
-    {@render percentValue(0)}
-  {/if}
-{/snippet}
-
-{#snippet brandPct(state: SkillState)}
-  {#if state.skill.special || state.skill.isHyperAwakening || hyperAwakeningIds.has(state.skill.id)}
-    -
-  {:else if state.skill.totalDamage > 0}
-    {@render percentValue(customRound((state.skill.debuffedBySupport / state.skill.totalDamage) * 100))}
-  {:else}
-    {@render percentValue(0)}
-  {/if}
-{/snippet}
-
-{#snippet idenPct(state: SkillState)}
-  {#if state.skill.special || state.skill.isHyperAwakening || hyperAwakeningIds.has(state.skill.id)}
-    -
-  {:else if state.skill.totalDamage > 0}
-    {@render percentValue(customRound((state.skill.buffedByIdentity / state.skill.totalDamage) * 100))}
-  {:else}
-    {@render percentValue(0)}
-  {/if}
-{/snippet}
-
-{#snippet tSkillPct(state: SkillState)}
-  {#if state.skill.special}
-    -
-  {:else if state.skill.totalDamage > 0}
-    {@render percentValue(customRound(((state.skill.buffedByHat ?? 0) / state.skill.totalDamage) * 100))}
-  {:else}
-    {@render percentValue(0)}
-  {/if}
 {/snippet}
 
 {#snippet avgPerHit(state: SkillState)}
@@ -649,7 +667,15 @@
 {/snippet}
 
 {#snippet hits(state: SkillState)}
-  {state.skill.hits}
+  {@const ticks = state.outcomes?.dot_hits ?? 0}
+  {@const evaded = state.outcomes?.evaded_hits ?? 0}
+  {#if ticks > 0 || evaded > 0}
+    <QuickTooltip tooltip="Direct hits: {state.directHits}, DoT ticks: {ticks}, evaded by the target: {evaded}">
+      {state.skill.hits}
+    </QuickTooltip>
+  {:else}
+    {state.skill.hits}
+  {/if}
 {/snippet}
 
 {#snippet hitsPerMinute(state: SkillState)}
@@ -686,51 +712,6 @@
 
 {#snippet staggerTooltip(state: SkillState)}
   {state.skill.stagger ? state.skill.stagger.toLocaleString() : "N/A"}
-{/snippet}
-
-{#snippet unbuffedDamage(state: SkillState)}
-  {#if state.skill.special || !Object.keys(state.skill.rdpsReceived).length}
-    -
-  {:else}
-    {@render damageValue(state.skillUnbuffedDamageString)}
-  {/if}
-{/snippet}
-
-{#snippet unbuffedDamageTooltip(state: SkillState)}
-  {#if state.skill.special}
-    N/A
-  {:else}
-    {@const unbuffed = state.skillUnbuffedDamage}
-    {@const buffed = state.skill.totalDamage - unbuffed}
-    <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
-      <span class="text-gray-300">Base: {abbreviateNumber(unbuffed, 2)}</span>
-      <span class="text-gray-300">Buffed: {abbreviateNumber(buffed, 2)}</span>
-    </div>
-  {/if}
-{/snippet}
-
-{#snippet unbuffedDps(state: SkillState)}
-  {#if state.skill.special || !Object.keys(state.skill.rdpsReceived).length}
-    -
-  {:else}
-    {@render damageValue(state.skillUnbuffedDpsString)}
-  {/if}
-{/snippet}
-
-{#snippet unbuffedDpsTooltip(state: SkillState)}
-  {#if state.skill.special}
-    N/A
-  {:else}
-    {@const unbuffed = state.skillUnbuffedDps}
-    {@const buffed = state.skillDps - unbuffed}
-    <div class="-mx-px flex flex-col space-y-1 py-px text-xs font-normal">
-      <span class="text-gray-300">Base: {abbreviateNumber(unbuffed, 2)}</span>
-      <span class="text-gray-300">Buffed: {abbreviateNumber(buffed, 2)}</span>
-      {#if state.skill.dps > 0}
-        <span class="text-gray-300">Contribution: {((buffed / state.skill.dps) * 100).toFixed(1)}%</span>
-      {/if}
-    </div>
-  {/if}
 {/snippet}
 
 {#snippet buffedDamage(state: SkillState)}

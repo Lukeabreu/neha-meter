@@ -30,6 +30,7 @@
   let { enc, entity, width, shadow = false, sortable = true }: Props = $props();
 
   let entityState = new EntityState(entity, enc);
+  entityState.easeDisplay();
   $effect(() => {
     entityState.entity = entity;
     entityState.encounter = enc;

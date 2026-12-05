@@ -18,10 +18,10 @@
   import { flip } from "svelte/animate";
 
   import CombatPower from "./CombatPower.svelte";
-  import { skillInterruptsTooltip, unbuffedDamageTooltip, unbuffedDpsTooltip } from "./DamageMeterColumns.svelte";
+  import { skillInterruptsTooltip } from "./DamageMeterColumns.svelte";
   import PlayerBreakdownHeader from "./PlayerBreakdownHeader.svelte";
   import PlayerBreakdownRow from "./PlayerBreakdownRow.svelte";
-  import { badTooltip, fadTooltip } from "./Snippets.svelte";
+  import { badTooltip, dotValue, extraHitsValue, fadTooltip, rateTooltip, rateValue } from "./Snippets.svelte";
   import ArkPassiveTooltip from "./tooltips/ArkPassiveTooltip.svelte";
   import ClassTooltip from "./tooltips/ClassTooltip.svelte";
 
@@ -41,6 +41,17 @@
     entityState.encounter = enc;
   });
 </script>
+
+{#snippet outcomeCell(count: number | undefined, rate: number | null)}
+  <td class="px-1 text-center">
+    {#snippet tooltip()}
+      {@render rateTooltip(count, entityState.directHits)}
+    {/snippet}
+    <QuickTooltip {tooltip}>
+      {@render rateValue(rate)}
+    </QuickTooltip>
+  </td>
+{/snippet}
 
 <thead class="z-30 h-6 {enc.live ? 'sticky top-0 backdrop-blur-lg' : ''}">
   <tr class="bg-neutral-950/80">
@@ -122,22 +133,6 @@
             {entityState.damagePercentage}<span class="text-xs text-gray-300">%</span>
           </td>
         {/if}
-        {#if enc.curSettings.breakdown.unbuffedDamage && entityState.anyUnbuffedDamage}
-          {@const unbuffedDamage = abbreviateNumberSplit(entity.damageStats.unbuffedDamage)}
-          <td class="px-1 text-center">
-            <QuickTooltip tooltip={unbuffedDamageTooltip} tooltipProps={entityState}>
-              {unbuffedDamage[0]}<span class="text-xxs text-gray-300">{unbuffedDamage[1]}</span>
-            </QuickTooltip>
-          </td>
-        {/if}
-        {#if enc.curSettings.breakdown.unbuffedDps && entityState.anyUnbuffedDamage}
-          {@const unbuffedDps = abbreviateNumberSplit(entity.damageStats.unbuffedDps)}
-          <td class="px-1 text-center">
-            <QuickTooltip tooltip={unbuffedDpsTooltip} tooltipProps={entityState}>
-              {unbuffedDps[0]}<span class="text-xxs text-gray-300">{unbuffedDps[1]}</span>
-            </QuickTooltip>
-          </td>
-        {/if}
         {#if showNDamage}
           {#if entity.damageStats.rdpsDamageReceived > 0}
             {@const ndmg = abbreviateNumberSplit(entityState.baseDamage)}
@@ -171,14 +166,6 @@
             </QuickTooltip>
           </td>
         {/if}
-        {#if enc.curSettings.breakdown.unbuffedDamage && entityState.anyUnbuffedDamage}
-          {@const unbuffedDamage = abbreviateNumberSplit(entity.damageStats.unbuffedDamage)}
-          <td class="px-1 text-center">
-            <QuickTooltip tooltip={unbuffedDamageTooltip} tooltipProps={entityState}>
-              {unbuffedDamage[0]}<span class="text-xxs text-gray-300">{unbuffedDamage[1]}</span>
-            </QuickTooltip>
-          </td>
-        {/if}
         {#if showNDamage}
           {#if entity.damageStats.rdpsDamageReceived > 0}
             {@const ndmg = abbreviateNumberSplit(entityState.baseDamage)}
@@ -195,14 +182,6 @@
           <td class="px-1 text-center">
             <QuickTooltip tooltip={entity.damageStats.dps.toLocaleString()}>
               {entityState.dpsString[0]}<span class="text-xxs text-gray-300">{entityState.dpsString[1]}</span>
-            </QuickTooltip>
-          </td>
-        {/if}
-        {#if enc.curSettings.breakdown.unbuffedDps && entityState.anyUnbuffedDamage}
-          {@const unbuffedDps = abbreviateNumberSplit(entity.damageStats.unbuffedDps)}
-          <td class="px-1 text-center">
-            <QuickTooltip tooltip={unbuffedDpsTooltip} tooltipProps={entityState}>
-              {unbuffedDps[0]}<span class="text-xxs text-gray-300">{unbuffedDps[1]}</span>
             </QuickTooltip>
           </td>
         {/if}
@@ -242,6 +221,12 @@
           {entityState.critDmgPercentage}<span class="text-xxs text-gray-300">%</span>
         </td>
       {/if}
+      {#if enc.curSettings.breakdown.perfectRate && entityState.anyPerfect}
+        {@render outcomeCell(entityState.outcomes?.perfect_hits, entityState.perfectRate)}
+      {/if}
+      {#if enc.curSettings.breakdown.doubleRate && entityState.anyDouble}
+        {@render outcomeCell(entityState.outcomes?.double_hits, entityState.doubleRate)}
+      {/if}
       {#if entityState.anyFrontAttacks && enc.curSettings.breakdown.frontAtk && !enc.curSettings.positionalDmgPercent}
         <td class="px-1 text-center">
           {entityState.faPercentage}<span class="text-xxs text-gray-300">%</span>
@@ -266,33 +251,11 @@
           </QuickTooltip>
         </td>
       {/if}
-      {#if entityState.anySupportBuff && enc.curSettings.breakdown.percentBuffBySup}
-        <td class="px-1 text-center">
-          {customRound((entity.damageStats.buffedBySupport / entityState.damageDealtWithoutSpecialOrHa) * 100)}<span
-            class="text-xxs text-gray-300">%</span
-          >
-        </td>
+      {#if enc.curSettings.breakdown.parriedRate && entityState.anyParried}
+        {@render outcomeCell(entityState.outcomes?.parried_hits, entityState.parriedRate)}
       {/if}
-      {#if entityState.anySupportBrand && enc.curSettings.breakdown.percentBrand}
-        <td class="px-1 text-center">
-          {customRound((entity.damageStats.debuffedBySupport / entityState.damageDealtWithoutSpecialOrHa) * 100)}<span
-            class="text-xxs text-gray-300">%</span
-          >
-        </td>
-      {/if}
-      {#if entityState.anySupportIdentity && enc.curSettings.breakdown.percentIdentityBySup}
-        <td class="px-1 text-center">
-          {customRound((entity.damageStats.buffedByIdentity / entityState.damageDealtWithoutSpecialOrHa) * 100)}<span
-            class="text-xxs text-gray-300">%</span
-          >
-        </td>
-      {/if}
-      {#if entityState.anySupportHat && enc.curSettings.breakdown.percentHatBySup}
-        <td class="px-1 text-center">
-          {customRound(((entity.damageStats.buffedByHat ?? 0) / entityState.damageDealtWithoutSpecial) * 100)}<span
-            class="text-xxs text-gray-300">%</span
-          >
-        </td>
+      {#if enc.curSettings.breakdown.multiRate && entityState.anyMulti}
+        {@render outcomeCell(entityState.outcomes?.multi_hits, entityState.multiRate)}
       {/if}
       {#if enc.curSettings.breakdown.avgDamage}
         <td class="px-1 text-center"> - </td>
@@ -301,6 +264,16 @@
       {#if enc.curSettings.breakdown.maxDamage}
         <td class="px-1 text-center"> - </td>
         <td class="px-1 text-center" class:hidden={enc.live}> - </td>
+      {/if}
+      {#if enc.curSettings.breakdown.extraHits && entityState.anyExtraHits}
+        <td class="px-1 text-center">
+          {@render extraHitsValue(entityState.outcomes?.extra_hits, entityState.outcomes?.extra_damage)}
+        </td>
+      {/if}
+      {#if enc.curSettings.breakdown.dot && entityState.anyDot}
+        <td class="px-1 text-center">
+          {@render dotValue(entityState.outcomes?.dot_damage, entityState.outcomes?.dot_hits)}
+        </td>
       {/if}
       {#if enc.curSettings.breakdown.casts}
         <td class="px-1 text-center">

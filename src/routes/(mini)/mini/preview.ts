@@ -10,6 +10,10 @@ export function createPreviewEncounter(playerCount: 4 | 8): Encounter {
     const isSupport = index % 4 === 3;
     const dps = isSupport ? 2000000 : 100000000 - index * 8000000;
     const damageDealt = dps * (duration / 1000);
+    const hits = 400 - index * 20;
+    const dotHits = 40;
+    const directHits = hits - dotHits;
+    const healing = isSupport ? 36000000 : 0;
     return {
       lastUpdate: duration,
       id: index + 1,
@@ -30,9 +34,9 @@ export function createPreviewEncounter(playerCount: 4 | 8): Encounter {
         damageTaken: 0,
         buffedBy: {},
         debuffedBy: {},
-        buffedBySupport: damageDealt * 0.95,
-        buffedByIdentity: damageDealt * 0.7,
-        debuffedBySupport: damageDealt * 0.98,
+        buffedBySupport: 0,
+        buffedByIdentity: 0,
+        debuffedBySupport: 0,
         backAttackDamage: 0,
         frontAttackDamage: 0,
         critDamage: 0,
@@ -59,11 +63,29 @@ export function createPreviewEncounter(playerCount: 4 | 8): Encounter {
       },
       skillStats: {
         casts: 0,
-        hits: 0,
-        crits: 0,
+        hits,
+        crits: Math.round(hits * 0.45),
         backAttacks: 0,
         frontAttacks: 0,
         counters: 0
+      },
+      neha: {
+        guaranteedCrits: 0,
+        rolledCritRate: null,
+        stagger: null,
+        outcomes: {
+          perfect_hits: Math.round(directHits * 0.3),
+          double_hits: Math.round(directHits * 0.12),
+          parried_hits: Math.round(directHits * 0.05),
+          evaded_hits: 4,
+          multi_hits: Math.round(directHits * 0.2),
+          extra_hits: Math.round(directHits * 0.25),
+          extra_damage: damageDealt * 0.08,
+          dot_hits: dotHits,
+          dot_damage: damageDealt * 0.1
+        },
+        healing,
+        hps: healing / (duration / 1000)
       }
     };
   });

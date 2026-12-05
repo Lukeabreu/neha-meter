@@ -7,7 +7,29 @@ import {
 } from "#lib/types.ts";
 import { unknownAion2Class } from "./classes";
 import { skillIconFile } from "./skillIcons";
-import type { NehaBoss, NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
+import type { NehaBoss, NehaHitOutcomes, NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } from "./types";
+
+const outcomeKeys = [
+  "perfect_hits",
+  "double_hits",
+  "parried_hits",
+  "evaded_hits",
+  "multi_hits",
+  "extra_hits",
+  "extra_damage",
+  "dot_hits",
+  "dot_damage"
+] as const satisfies readonly (keyof NehaHitOutcomes)[];
+
+// A counter the backend left out stays absent, so the tables can tell "not sent" from zero.
+function hitOutcomes(source: NehaHitOutcomes): NehaHitOutcomes {
+  const outcomes: NehaHitOutcomes = {};
+  for (const key of outcomeKeys) {
+    const value = source[key];
+    if (value != null) outcomes[key] = value;
+  }
+  return outcomes;
+}
 
 function skillStats(player: NehaPlayerSnapshot): SkillStats {
   return {
@@ -52,7 +74,8 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
     rdpsDamageReceivedSupport: 0,
     neha: {
       guaranteedCrits: skill.guaranteed_critical_hits ?? 0,
-      averageIntervalMs: skill.average_interval_ms ?? null
+      averageIntervalMs: skill.average_interval_ms ?? null,
+      outcomes: hitOutcomes(skill)
     }
   };
 }
@@ -88,7 +111,10 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
     neha: {
       guaranteedCrits: player.guaranteed_critical_hits ?? 0,
       rolledCritRate: player.rolled_crit_rate ?? null,
-      stagger: null
+      stagger: null,
+      outcomes: hitOutcomes(player),
+      healing: player.healing ?? undefined,
+      hps: player.hps ?? undefined
     }
   };
 }

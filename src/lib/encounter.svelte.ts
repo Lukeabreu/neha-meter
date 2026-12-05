@@ -133,6 +133,9 @@ export class EncounterState {
     let anyStagger = false;
     let anyUnbuffedDamage = false;
     let anyRdpsContributionsRaw = false;
+    let anyPerfect = false;
+    let anyDouble = false;
+    let anyHealing = false;
     const supportNames = new Set<string>();
 
     for (const p of this.players) {
@@ -156,6 +159,9 @@ export class EncounterState {
       if (ds.stagger > 0) anyStagger = true;
       if (ds.unbuffedDamage > 0) anyUnbuffedDamage = true;
       if (ds.rdpsDamageGiven > 0 || ds.rdpsDamageReceived > 0) anyRdpsContributionsRaw = true;
+      if ((p.neha?.outcomes?.perfect_hits ?? 0) > 0) anyPerfect = true;
+      if ((p.neha?.outcomes?.double_hits ?? 0) > 0) anyDouble = true;
+      if ((p.neha?.healing ?? 0) > 0 || (p.neha?.hps ?? 0) > 0) anyHealing = true;
 
       for (const skill of Object.values(p.skills)) {
         if (sumUdpsContributed(skill, [1, 3, 5]) > 0) {
@@ -181,6 +187,9 @@ export class EncounterState {
       anyStagger,
       anyUnbuffedDamage,
       anyRdpsContributionsRaw,
+      anyPerfect,
+      anyDouble,
+      anyHealing,
       supportNames
     };
   });
@@ -201,6 +210,9 @@ export class EncounterState {
   anyPlayerGrabbed = $derived(this.aggregates.anyPlayerGrabbed);
   anyStagger = $derived(this.aggregates.anyStagger);
   anyUnbuffedDamage = $derived(this.aggregates.anyUnbuffedDamage);
+  anyPerfect = $derived(this.aggregates.anyPerfect);
+  anyDouble = $derived(this.aggregates.anyDouble);
+  anyHealing = $derived(this.aggregates.anyHealing);
   anyUdpsContributions = $derived(this.aggregates.supportNames.size > 0);
   supportNames = $derived(this.aggregates.supportNames);
   anyRdpsContributions = $derived(

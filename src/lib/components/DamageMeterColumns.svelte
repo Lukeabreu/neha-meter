@@ -6,7 +6,7 @@
   import { abbreviateNumber, abbreviateNumberSplit, customRound } from "#lib/utils.ts";
 
   import QuickTooltip from "./QuickTooltip.svelte";
-  import { badTooltip, damageValue, fadTooltip, percentValue } from "./Snippets.svelte";
+  import { badTooltip, damageValue, fadTooltip, percentValue, rateTooltip, rateValue } from "./Snippets.svelte";
 
   export { skillInterruptsTooltip, unbuffedDamageTooltip, unbuffedDpsTooltip };
 
@@ -175,6 +175,18 @@
       width: "w-14"
     },
 
+    // Healing per second
+    {
+      show(enc) {
+        return enc.curSettings.hps && enc.anyHealing;
+      },
+      headerText: "HPS",
+      headerTooltip: "Healing per second done to players",
+      value: hps,
+      valueTooltip: hpsTooltip,
+      width: "w-14"
+    },
+
     // Support contribution percentage
     {
       show(enc) {
@@ -221,6 +233,28 @@
       value: critDmgPct,
       valueTooltip: null,
       width: "w-14"
+    },
+
+    // Perfect rate
+    {
+      show(enc) {
+        return enc.curSettings.perfectRate && enc.anyPerfect;
+      },
+      headerText: "PERF",
+      headerTooltip: "Perfect %: direct hits that were perfect",
+      value: perfectPct,
+      valueTooltip: perfectTooltip
+    },
+
+    // Double rate
+    {
+      show(enc) {
+        return enc.curSettings.doubleRate && enc.anyDouble;
+      },
+      headerText: "DBL",
+      headerTooltip: "Double %: direct hits that dealt double damage",
+      value: doublePct,
+      valueTooltip: doubleTooltip
     },
 
     // Front attack percentage
@@ -271,54 +305,6 @@
       value: badPct,
       valueTooltip: badTooltip,
       width: "w-14"
-    },
-
-    // Support buff percentage
-    {
-      show(enc) {
-        if (!enc.curSettings.percentBuffBySup) return false;
-        return enc.anySupportBuff;
-      },
-      headerText: "Buff%",
-      headerTooltip: "% Damage buffed by Support Atk. Power buff",
-      value: buffPct,
-      valueTooltip: null
-    },
-
-    // Brand percentage
-    {
-      show(enc) {
-        if (!enc.curSettings.percentBrand) return false;
-        return enc.anySupportBrand;
-      },
-      headerText: "B%",
-      headerTooltip: "% Damage buffed by Brand",
-      value: brandPct,
-      valueTooltip: null
-    },
-
-    // Identity percentage
-    {
-      show(enc) {
-        if (!enc.curSettings.percentIdentityBySup) return false;
-        return enc.anySupportIdentity;
-      },
-      headerText: "Iden%",
-      headerTooltip: "% Damage buffed by Support Identity",
-      value: identityPct,
-      valueTooltip: null
-    },
-
-    // Hat percentage
-    {
-      show(enc) {
-        if (!enc.curSettings.percentHatBySup) return false;
-        return enc.anySupportHat;
-      },
-      headerText: "T%",
-      headerTooltip: "% Damage buffed by Support Hyper Awakening Skill (T Skill)",
-      value: hatPct,
-      valueTooltip: null
     },
 
     // Stagger
@@ -476,6 +462,34 @@
   {@render percentValue(state.critDmgPercentage)}
 {/snippet}
 
+{#snippet perfectPct(state: EntityState)}
+  {@render rateValue(state.perfectRate)}
+{/snippet}
+
+{#snippet perfectTooltip(state: EntityState)}
+  {@render rateTooltip(state.outcomes?.perfect_hits, state.directHits)}
+{/snippet}
+
+{#snippet doublePct(state: EntityState)}
+  {@render rateValue(state.doubleRate)}
+{/snippet}
+
+{#snippet doubleTooltip(state: EntityState)}
+  {@render rateTooltip(state.outcomes?.double_hits, state.directHits)}
+{/snippet}
+
+{#snippet hps(state: EntityState)}
+  {#if state.healing > 0 || state.hps > 0}
+    {@render damageValue(abbreviateNumberSplit(state.hps))}
+  {:else}
+    -
+  {/if}
+{/snippet}
+
+{#snippet hpsTooltip(state: EntityState)}
+  Healing done: {Math.round(state.healing).toLocaleString()}
+{/snippet}
+
 {#snippet faPct(state: EntityState)}
   {@render percentValue(state.faPercentage)}
 {/snippet}
@@ -490,30 +504,6 @@
 
 {#snippet badPct(state: EntityState)}
   {@render percentValue(state.badPercentage)}
-{/snippet}
-
-{#snippet buffPct(state: EntityState)}
-  {@render percentValue(
-    customRound((state.entity.damageStats.buffedBySupport / state.damageDealtWithoutSpecialOrHa) * 100)
-  )}
-{/snippet}
-
-{#snippet brandPct(state: EntityState)}
-  {@render percentValue(
-    customRound((state.entity.damageStats.debuffedBySupport / state.damageDealtWithoutSpecialOrHa) * 100)
-  )}
-{/snippet}
-
-{#snippet identityPct(state: EntityState)}
-  {@render percentValue(
-    customRound((state.entity.damageStats.buffedByIdentity / state.damageDealtWithoutSpecialOrHa) * 100)
-  )}
-{/snippet}
-
-{#snippet hatPct(state: EntityState)}
-  {@render percentValue(
-    customRound(((state.entity.damageStats.buffedByHat ?? 0) / state.damageDealtWithoutSpecial) * 100)
-  )}
 {/snippet}
 
 {#snippet counters(state: EntityState)}

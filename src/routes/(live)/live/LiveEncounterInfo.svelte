@@ -19,6 +19,7 @@
   } from "#lib/icons.ts";
   import { misc, screenshot, settings } from "#lib/stores.svelte.js";
   import { EntityType } from "#lib/types.ts";
+  import { EasedNumber } from "#lib/utils/eased.svelte.ts";
   import { abbreviateNumber, takeScreenshot, timestampToMinutesAndSeconds } from "#lib/utils.ts";
   import { createDropdownMenu, melt } from "@melt-ui/svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -43,6 +44,12 @@
       return timestampToMinutesAndSeconds(enc.duration, false, false, true);
     }
   });
+
+  const shownDps = new EasedNumber(
+    () => enc.dps,
+    1,
+    () => settings.app.general.lowPerformanceMode || (enc.encounter?.neha?.ended ?? false)
+  );
 
   const enrageClass = { good: "text-lime-400", bad: "text-red-300", unknown: "text-neutral-300" };
 
@@ -88,7 +95,7 @@
           abbreviateNumber(enc.totalDamageDealt),
           enc.totalDamageDealt.toLocaleString()
         )}
-        {@render dataInfo("T. DPS", "Total DPS", abbreviateNumber(enc.dps), Math.round(enc.dps).toLocaleString())}
+        {@render dataInfo("T. DPS", "Total DPS", abbreviateNumber(shownDps.current), Math.round(enc.dps).toLocaleString())}
         {#if enc.bossPace && showPace.current}
           {@render dataInfo(
             "B. DPS",
