@@ -15,8 +15,9 @@ neha-capture = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "25
 neha-catalog = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "259cbebb4bd17aa396c2db075eb7c930d0cb197e" }
 neha-core = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "259cbebb4bd17aa396c2db075eb7c930d0cb197e" }
 neha-protocol = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "259cbebb4bd17aa396c2db075eb7c930d0cb197e" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
 tauri = { version = "2.9.5", features = ["image-png", "tray-icon"] }
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-log = "2.10.2"
