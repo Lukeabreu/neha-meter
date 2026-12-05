@@ -21,6 +21,9 @@ export interface NehaSkillSnapshot {
   front_hits: number;
   front_damage: number;
   max_hit: number;
+  guaranteed_critical_hits?: number;
+  uses?: number;
+  average_interval_ms?: number | null;
 }
 
 export interface NehaPlayerSnapshot {
@@ -38,6 +41,8 @@ export interface NehaPlayerSnapshot {
   front_hits: number;
   front_damage: number;
   skills: NehaSkillSnapshot[];
+  guaranteed_critical_hits?: number;
+  rolled_crit_rate?: number;
 }
 
 export interface NehaBoss {
@@ -45,6 +50,29 @@ export interface NehaBoss {
   name: string;
   hp: number;
   max_hp: number;
+}
+
+export interface NehaBossPace {
+  recent_dps: number;
+  window_ms: number;
+  settled: boolean;
+  idle: boolean;
+}
+
+export interface NehaEnrage {
+  total_ms: number;
+  remaining_ms: number;
+  kills_before_enrage: boolean | null;
+  disputed: boolean;
+}
+
+export interface NehaCapture {
+  lossy: boolean;
+  gaps: number;
+  gap_bytes: number;
+  resyncs: number;
+  discarded_bytes: number;
+  last_loss_ms: number | null;
 }
 
 export interface NehaSnapshot {
@@ -60,4 +88,9 @@ export interface NehaSnapshot {
   ended: boolean;
   boss: NehaBoss | null;
   cleared: boolean;
+  boss_pace?: NehaBossPace | null;
+  time_to_kill_ms?: number | null;
+  enrage?: NehaEnrage | null;
+  dummy?: boolean;
+  capture?: NehaCapture | null;
 }

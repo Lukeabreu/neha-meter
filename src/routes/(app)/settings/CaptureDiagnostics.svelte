@@ -1,0 +1,76 @@
+<script lang="ts">
+  import { getCaptureDiagnostics } from "#lib/api.ts";
+  import { onMount } from "svelte";
+
+  type Row = Record<string, unknown>;
+
+  let loaded = $state(false);
+  let totals = $state<Row | null>(null);
+  let flows = $state<Row[]>([]);
+
+  const isRow = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
+  const cell = (value: unknown) =>
+    typeof value === "number" ? value.toLocaleString() : isRow(value) ? JSON.stringify(value) : String(value ?? "");
+
+  async function refresh() {
+    const result = await getCaptureDiagnostics();
+    if (isRow(result)) {
+      totals = isRow(result.totals) ? result.totals : null;
+      const list = Object.values(result).find(Array.isArray) as unknown[] | undefined;
+      flows = (list ?? []).filter(isRow);
+    } else {
+      totals = null;
+      flows = [];
+    }
+    loaded = true;
+  }
+
+  let columns = $derived([...new Set(flows.flatMap((flow) => Object.keys(flow)))]);
+
+  onMount(refresh);
+</script>
+
+<div class="flex flex-col gap-3 text-sm">
+  <div class="flex items-center gap-2">
+    <div class="text-neutral-300">Packet capture counters, per connection.</div>
+    <button class="rounded-sm bg-neutral-700 px-2 py-1 hover:bg-neutral-600" onclick={refresh}>Refresh</button>
+  </div>
+  {#if !loaded}
+    <div class="text-neutral-400">Loading...</div>
+  {:else if !totals && !flows.length}
+    <div class="text-neutral-400">No capture data. Start the game, or run the meter with live capture.</div>
+  {:else}
+    {#if totals}
+      <div class="flex flex-wrap gap-x-4 gap-y-1">
+        {#each Object.entries(totals) as [key, value]}
+          <div class="flex gap-1">
+            <span class="text-neutral-400">{key}</span>
+            <span>{cell(value)}</span>
+          </div>
+        {/each}
+      </div>
+    {/if}
+    {#if flows.length}
+      <div class="overflow-x-auto">
+        <table class="text-left text-xs">
+          <thead class="text-neutral-400">
+            <tr>
+              {#each columns as column}
+                <th class="px-2 py-1 font-normal">{column}</th>
+              {/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#each flows as flow}
+              <tr class="odd:bg-neutral-800/40">
+                {#each columns as column}
+                  <td class="px-2 py-1">{cell(flow[column])}</td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  {/if}
+</div>

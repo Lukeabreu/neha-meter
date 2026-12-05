@@ -5,6 +5,7 @@
   import { EntityType } from "#lib/types.ts";
   import { abbreviateNumber, abbreviateNumberSplit, customRound } from "#lib/utils.ts";
 
+  import QuickTooltip from "./QuickTooltip.svelte";
   import { badTooltip, damageValue, fadTooltip, percentValue } from "./Snippets.svelte";
 
   export { skillInterruptsTooltip, unbuffedDamageTooltip, unbuffedDpsTooltip };
@@ -461,7 +462,14 @@
 {/snippet}
 
 {#snippet critPct(state: EntityState)}
-  {@render percentValue(state.critPercentage)}
+  {@const rolled = state.entity.neha?.rolledCritRate}
+  {#if state.encounter.curSettings.rolledCritRate && rolled != null}
+    <QuickTooltip tooltip="Crit % without guaranteed crits. Raw: {state.critPercentage}%">
+      {@render percentValue(customRound(rolled * 100))}
+    </QuickTooltip>
+  {:else}
+    {@render percentValue(state.critPercentage)}
+  {/if}
 {/snippet}
 
 {#snippet critDmgPct(state: EntityState)}

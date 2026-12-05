@@ -11,7 +11,7 @@ import type { NehaBoss, NehaPlayerSnapshot, NehaSkillSnapshot, NehaSnapshot } fr
 
 function skillStats(player: NehaPlayerSnapshot): SkillStats {
   return {
-    casts: 0,
+    casts: player.skills.reduce((sum, skill) => sum + (skill.uses ?? 0), 0),
     hits: player.hits,
     crits: player.critical_hits,
     backAttacks: player.back_hits,
@@ -34,7 +34,7 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
     buffedByIdentity: 0,
     buffedByHat: 0,
     debuffedBySupport: 0,
-    casts: 0,
+    casts: skill.uses ?? 0,
     hits: skill.hits,
     crits: skill.critical_hits,
     critDamage: skill.critical_damage,
@@ -49,7 +49,11 @@ function convertSkill(skill: NehaSkillSnapshot, durationMs: number): Skill {
     rdpsReceived: {},
     rdpsContributed: {},
     rdpsDamageReceived: 0,
-    rdpsDamageReceivedSupport: 0
+    rdpsDamageReceivedSupport: 0,
+    neha: {
+      guaranteedCrits: skill.guaranteed_critical_hits ?? 0,
+      averageIntervalMs: skill.average_interval_ms ?? null
+    }
   };
 }
 
@@ -74,7 +78,11 @@ function convertPlayer(player: NehaPlayerSnapshot, snapshot: NehaSnapshot): Enti
       critDamage: player.critical_damage,
       dps: player.dps
     },
-    skillStats: skillStats(player)
+    skillStats: skillStats(player),
+    neha: {
+      guaranteedCrits: player.guaranteed_critical_hits ?? 0,
+      rolledCritRate: player.rolled_crit_rate ?? null
+    }
   };
 }
 
@@ -173,6 +181,14 @@ export function toUpstreamEncounter(snapshot: NehaSnapshot): Encounter {
     reset: false,
     favorite: false,
     cleared: snapshot.cleared,
-    bossOnlyDamage: true
+    bossOnlyDamage: true,
+    neha: {
+      ended: snapshot.ended,
+      dummy: snapshot.dummy ?? false,
+      bossPace: snapshot.boss_pace ?? null,
+      timeToKillMs: snapshot.time_to_kill_ms,
+      enrage: snapshot.enrage ?? null,
+      capture: snapshot.capture ?? null
+    }
   };
 }

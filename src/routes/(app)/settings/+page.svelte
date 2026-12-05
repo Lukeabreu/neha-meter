@@ -18,6 +18,7 @@
   import { fade } from "svelte/transition";
 
   import Header from "../Header.svelte";
+  import CaptureDiagnostics from "./CaptureDiagnostics.svelte";
   import ClassColors from "./ClassColors.svelte";
   import DatabaseInfo from "./DatabaseInfo.svelte";
   import Shortcuts from "./Shortcuts.svelte";
@@ -244,6 +245,7 @@
       {@render settingsTab("Colors")}
       {@render settingsTab("Shortcuts")}
       {@render settingsTab("Database")}
+      {@render settingsTab("Diagnostics")}
     </div>
     <div class="flex flex-col gap-2 px-4 py-2">
       {#if currentTab === "General"}
@@ -501,6 +503,12 @@
           "Pseudo rDPS from in-game Combat Analyzer. Shows damage per second without support buffs"
         )}
         {@render settingOption("logs", "critRate", "Crit Rate", "Show the critical strike rate")}
+        {@render settingOption(
+          "logs",
+          "rolledCritRate",
+          "Crit Rate Without Guaranteed Crits",
+          "Show the crit rate over hits that could miss the crit, leaving out skills that always crit. Hover the value for the raw rate"
+        )}
         {@render settingOption("logs", "critDmg", "Crit Damage", "Show percentage of damage that crit")}
         {@render settingOption("logs", "frontAtk", "Front Attack", "Show the front attack percentage")}
         {@render settingOption("logs", "backAtk", "Back Attack", "Show the back attack percentage")}
@@ -668,6 +676,13 @@
         {@render settingOption("logs", "cpm", "Skill Casts/min", "Show the casts per minute of the skill", true)}
         {@render settingOption(
           "logs",
+          "interval",
+          "Skill Interval",
+          "Show the average seconds between uses of the skill",
+          true
+        )}
+        {@render settingOption(
+          "logs",
           "hits",
           "Skill Hits",
           "Show the hits of the skill (note: each tick of a multi-hit skill is counted as a hit)",
@@ -693,6 +708,18 @@
           "showTimeUntilKill",
           "Show Time To Kill",
           "Shows approximate time until Boss HP reaches 0"
+        )}
+        {@render settingOption(
+          "meter",
+          "showBossPace",
+          "Show Boss DPS",
+          "Shows the party's damage on the boss over the last 30 seconds next to the fight DPS"
+        )}
+        {@render settingOption(
+          "meter",
+          "showEnrage",
+          "Show Enrage Timer",
+          "Shows the time left until the boss enrages. Green: the boss dies first at the current pace. Red: too slow. ~ means the timer is an estimate"
         )}
         {@render settingOption(
           "meter",
@@ -772,6 +799,12 @@
           "Pseudo rDPS from in-game Combat Analyzer. Shows damage per second without support buffs"
         )}
         {@render settingOption("meter", "critRate", "Crit Rate", "Show the critical strike rate")}
+        {@render settingOption(
+          "meter",
+          "rolledCritRate",
+          "Crit Rate Without Guaranteed Crits",
+          "Show the crit rate over hits that could miss the crit, leaving out skills that always crit. Hover the value for the raw rate"
+        )}
         {@render settingOption("meter", "critDmg", "Crit Damage", "Show percentage of damage that crit")}
         {@render settingOption("meter", "frontAtk", "Front Attack", "Show the front attack percentage")}
         {@render settingOption("meter", "backAtk", "Back Attack", "Show the back attack percentage")}
@@ -932,6 +965,13 @@
         {@render settingOption("meter", "cpm", "Skill Casts/min", "Show the casts per minute of the skill", true)}
         {@render settingOption(
           "meter",
+          "interval",
+          "Skill Interval",
+          "Show the average seconds between uses of the skill",
+          true
+        )}
+        {@render settingOption(
+          "meter",
           "hits",
           "Skill Hits",
           "Show the hits of the skill (note: each tick of a multi-hit skill is counted as a hit)",
@@ -1089,6 +1129,8 @@
         {/if}
       {:else if currentTab === "Database"}
         <DatabaseInfo />
+      {:else if currentTab === "Diagnostics"}
+        <CaptureDiagnostics />
       {:else if currentTab === "Colors"}
         <ClassColors />
       {:else if currentTab === "Shortcuts"}

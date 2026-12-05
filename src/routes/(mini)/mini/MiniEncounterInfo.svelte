@@ -1,6 +1,8 @@
 <script lang="ts">
+  import QuickTooltip from "#lib/components/QuickTooltip.svelte";
   import { percentValue } from "#lib/components/Snippets.svelte";
   import { EncounterState } from "#lib/encounter.svelte.ts";
+  import { IconTriangleAlert } from "#lib/icons.ts";
   import { nineveh, settings } from "#lib/stores.svelte.ts";
   import { EntityType } from "#lib/types.ts";
   import { getBossHpBars, timestampToMinutesAndSeconds } from "#lib/utils.ts";
@@ -14,6 +16,8 @@
       return timestampToMinutesAndSeconds(enc.duration, false, false, true);
     }
   });
+
+  const enrageClass = { good: "text-lime-400", bad: "text-red-300", unknown: "text-neutral-300" };
 
   let boss = $derived(enc.encounter?.currentBoss);
 
@@ -78,11 +82,26 @@
         {/if}
       </div>
     </div>
-    <div data-tauri-drag-region class="text-nowrap">
+    <div data-tauri-drag-region class="flex items-center gap-1.5 text-nowrap">
+      {#if enc.captureLoss}
+        <QuickTooltip tooltip={enc.captureLoss}>
+          <IconTriangleAlert class="size-3.5 text-yellow-300" data-tauri-drag-region />
+        </QuickTooltip>
+      {/if}
+      {#if enc.bossPace}
+        <QuickTooltip tooltip={enc.bossPace.tooltip}>
+          <span data-tauri-drag-region class={enc.bossPace.muted ? "text-neutral-500" : ""}>{enc.bossPace.text}</span>
+        </QuickTooltip>
+      {/if}
+      {#if enc.enrage}
+        <QuickTooltip tooltip={enc.enrage.tooltip}>
+          <span data-tauri-drag-region class={enrageClass[enc.enrage.tone]}>{enc.enrage.text}</span>
+        </QuickTooltip>
+      {/if}
       {#if enc.timeToKill}
-        TTK {enc.timeToKill}
-      {:else}
-        Neha
+        <span data-tauri-drag-region>TTK {enc.timeToKill}</span>
+      {:else if !enc.bossPace && !enc.enrage}
+        <span data-tauri-drag-region>Neha</span>
       {/if}
     </div>
   </div>

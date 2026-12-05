@@ -14,6 +14,7 @@
     IconRefresh,
     IconSave,
     IconSettings,
+    IconTriangleAlert,
     IconUndo
   } from "#lib/icons.ts";
   import { misc, screenshot, settings } from "#lib/stores.svelte.js";
@@ -43,6 +44,8 @@
     }
   });
 
+  const enrageClass = { good: "text-lime-400", bad: "text-red-300", unknown: "text-neutral-300" };
+
   const minWidth = new MediaQuery("min-width: 460px");
   const showTwo = new MediaQuery("min-width: 470px");
   const showThree = new MediaQuery("min-width: 480px");
@@ -50,13 +53,13 @@
   const minHeight = new MediaQuery("min-height: 200px");
 </script>
 
-{#snippet dataInfo(name: string, tooltip: string, data: string, dataTooltip: string)}
+{#snippet dataInfo(name: string, tooltip: string, data: string, dataTooltip: string, dataClass = "text-neutral-300")}
   <div class="flex items-center gap-1 tracking-tighter text-neutral-400" data-tauri-drag-region>
     <QuickTooltip {tooltip}>
       <div data-tauri-drag-region>{name}</div>
     </QuickTooltip>
     <QuickTooltip tooltip={dataTooltip}>
-      <div data-tauri-drag-region class="text-neutral-300">
+      <div data-tauri-drag-region class={dataClass}>
         {data}
       </div>
     </QuickTooltip>
@@ -84,8 +87,25 @@
           enc.totalDamageDealt.toLocaleString()
         )}
         {@render dataInfo("T. DPS", "Total DPS", abbreviateNumber(enc.dps), Math.round(enc.dps).toLocaleString())}
+        {#if enc.bossPace}
+          {@render dataInfo(
+            "B. DPS",
+            "Boss DPS, recent",
+            enc.bossPace.text,
+            enc.bossPace.tooltip,
+            enc.bossPace.muted ? "text-neutral-500" : "text-neutral-300"
+          )}
+        {/if}
         {#if enc.timeToKill}
           {@render dataInfo("TTK", "Time to Kill", enc.timeToKill, enc.timeToKill)}
+        {/if}
+        {#if enc.enrage}
+          {@render dataInfo("ENR", "Enrage", enc.enrage.text, enc.enrage.tooltip, enrageClass[enc.enrage.tone])}
+        {/if}
+        {#if enc.captureLoss}
+          <QuickTooltip tooltip={enc.captureLoss}>
+            <IconTriangleAlert class="size-4 text-yellow-300" data-tauri-drag-region />
+          </QuickTooltip>
         {/if}
       </div>
     </div>

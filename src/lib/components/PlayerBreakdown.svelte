@@ -235,7 +235,13 @@
       {/if}
       {#if enc.curSettings.breakdown.critRate}
         <td class="px-1 text-center">
-          {entityState.critPercentage}<span class="text-xxs text-gray-300">%</span>
+          {#if enc.curSettings.rolledCritRate && entity.neha?.rolledCritRate != null}
+            <QuickTooltip tooltip="Crit % without guaranteed crits. Raw: {entityState.critPercentage}%">
+              {customRound(entity.neha.rolledCritRate * 100)}<span class="text-xxs text-gray-300">%</span>
+            </QuickTooltip>
+          {:else}
+            {entityState.critPercentage}<span class="text-xxs text-gray-300">%</span>
+          {/if}
         </td>
       {/if}
       {#if !enc.live && settings.app.logs.breakdown.adjustedCritRate}
@@ -326,6 +332,9 @@
         <td class="px-1 text-center">
           {customRound(entity.skillStats.casts / (entityState.encounter.duration / 1000 / 60))}
         </td>
+      {/if}
+      {#if enc.curSettings.breakdown.interval}
+        <td class="px-1 text-center"></td>
       {/if}
       {#if enc.curSettings.breakdown.hits}
         <td class="px-1 text-center">

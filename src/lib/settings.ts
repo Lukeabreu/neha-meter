@@ -28,6 +28,7 @@ export interface BreakdownBase extends DisplayFlags {
   casts: boolean;
   interrupts: boolean;
   cpm: boolean;
+  interval: boolean;
   hits: boolean;
   hpm: boolean;
 }
@@ -103,6 +104,7 @@ export interface CommonSettings extends DisplayFlags {
   skillInterrupts: boolean;
   positionalDmgPercent: boolean;
   stagger: boolean;
+  rolledCritRate: boolean;
 }
 
 export interface MeterSettings extends CommonSettings {
@@ -110,6 +112,8 @@ export interface MeterSettings extends CommonSettings {
   bossHpBar: boolean;
   splitBossHpBar: boolean;
   showTimeUntilKill: boolean;
+  showBossPace: boolean;
+  showEnrage: boolean;
   personalBest: boolean;
   showClassColors: boolean;
   pinSelfParty: boolean;
@@ -202,6 +206,8 @@ export const defaultSettings: AppSettings = {
     bossHpBar: true,
     splitBossHpBar: false,
     showTimeUntilKill: true,
+    showBossPace: true,
+    showEnrage: true,
     personalBest: true,
     splitPartyBuffs: true,
     showClassColors: true,
@@ -232,6 +238,7 @@ export const defaultSettings: AppSettings = {
     supportContrib: false,
     rdpsContrib: false,
     stagger: false,
+    rolledCritRate: false,
     breakdown: {
       damage: true,
       ndmg: false,
@@ -248,10 +255,10 @@ export const defaultSettings: AppSettings = {
       backAtk: true,
       avgDamage: false,
       maxDamage: true,
-      // Aion2 damage packets are per hit; casts stay off by default until a cast event is decoded.
-      casts: false,
+      casts: true,
       interrupts: false,
-      cpm: false,
+      cpm: true,
+      interval: true,
       hits: true,
       hpm: true,
       percentBuffBySup: false,
@@ -298,6 +305,7 @@ export const defaultSettings: AppSettings = {
     supportContrib: false,
     rdpsContrib: true,
     stagger: true,
+    rolledCritRate: false,
     breakdown: {
       damage: true,
       ndmg: false,
@@ -318,6 +326,7 @@ export const defaultSettings: AppSettings = {
       casts: true,
       interrupts: true,
       cpm: true,
+      interval: true,
       hits: true,
       hpm: true,
       percentBuffBySup: false,
