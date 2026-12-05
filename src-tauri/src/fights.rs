@@ -690,16 +690,40 @@ fn keep(
 
 // What a fight did to the players besides damage, empty as the meter sends it when there
 // was none: fights saved before the meter kept it have to read the same way.
-const LEDGER_FIGHT_KEYS: [&str; 3] = ["enemy_skills", "boss_effects", "deaths"];
-const LEDGER_PLAYER_COUNTS: [&str; 6] = [
+const LEDGER_FIGHT_KEYS: [&str; 5] = [
+    "enemy_skills",
+    "boss_effects",
+    "deaths",
+    "interrupts",
+    "local_casts",
+];
+const LEDGER_PLAYER_COUNTS: [&str; 11] = [
     "damage_taken",
     "hits_taken",
     "evaded_hits_taken",
     "parried_hits_taken",
     "absorbed_damage",
     "healing_received",
+    "absorbed_given",
+    "control_ms",
+    "rdps_damage_given",
+    "rdps_damage_received",
+    "rdps_unvalued_damage",
 ];
-const LEDGER_PLAYER_LISTS: [&str; 4] = ["taken_skills", "shields", "heal_skills", "effects"];
+const LEDGER_PLAYER_LISTS: [&str; 10] = [
+    "taken_skills",
+    "shields",
+    "heal_skills",
+    "effects",
+    "shields_given",
+    "controls",
+    "rdps_given",
+    "rdps_received",
+    "rdps_unvalued",
+    "rdps_skills",
+];
+// A barrier's caster was not kept before the meter could tell it.
+const LEDGER_SHIELD_KEYS: [&str; 2] = ["caster", "by"];
 
 /// A stored snapshot with the ledger's fields it lacks put in, empty. A snapshot that is
 /// no JSON object is returned as it is.
@@ -729,6 +753,16 @@ fn with_ledger(snapshot: String) -> String {
             }
             for key in LEDGER_PLAYER_LISTS {
                 fill(player, key, serde_json::json!([]));
+            }
+            if let Some(serde_json::Value::Array(shields)) = player.get_mut("shields") {
+                for shield in shields
+                    .iter_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                {
+                    for key in LEDGER_SHIELD_KEYS {
+                        fill(shield, key, serde_json::Value::Null);
+                    }
+                }
             }
         }
     }
@@ -782,10 +816,38 @@ pub(crate) mod tests {
             my_dps: duration_s as f64 * 10.0,
             players: vec![("Kael".to_owned(), 11), ("Neha".to_owned(), 15)],
             snapshot: format!(
-                r#"{{"duration_ms":{},"total_dps":1234.5,"enemy_skills":[],"boss_effects":[],"deaths":[]}}"#,
+                r#"{{"duration_ms":{},"total_dps":1234.5,"enemy_skills":[],"boss_effects":[],"deaths":[],"interrupts":[],"local_casts":[]}}"#,
                 duration_s * 1_000
             ),
         }
+    }
+
+    fn empty_player(damage: u64, shields: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "damage": damage,
+            "deaths": 1,
+            "damage_taken": 0,
+            "hits_taken": 0,
+            "evaded_hits_taken": 0,
+            "parried_hits_taken": 0,
+            "absorbed_damage": 0,
+            "healing_received": 0,
+            "taken_skills": [],
+            "shields": shields,
+            "heal_skills": [],
+            "effects": [],
+            "absorbed_given": 0,
+            "shields_given": [],
+            "control_ms": 0,
+            "controls": [],
+            "rdps_damage_given": 0,
+            "rdps_damage_received": 0,
+            "rdps_unvalued_damage": 0,
+            "rdps_given": [],
+            "rdps_received": [],
+            "rdps_unvalued": [],
+            "rdps_skills": [],
+        })
     }
 
     #[test]
@@ -806,26 +868,72 @@ pub(crate) mod tests {
                 "enemy_skills": [],
                 "boss_effects": [],
                 "deaths": [],
-                "players": [{
-                    "damage": 5,
-                    "deaths": 1,
-                    "damage_taken": 0,
-                    "hits_taken": 0,
-                    "evaded_hits_taken": 0,
-                    "parried_hits_taken": 0,
-                    "absorbed_damage": 0,
-                    "healing_received": 0,
-                    "taken_skills": [],
-                    "shields": [],
-                    "heal_skills": [],
-                    "effects": [],
-                }],
+                "interrupts": [],
+                "local_casts": [],
+                "players": [empty_player(5, serde_json::json!([]))],
             })
         );
         // A snapshot that has them all is returned as it was stored.
         let full = loaded.to_string();
         assert_eq!(with_ledger(full.clone()), full);
         assert_eq!(with_ledger("not json".to_owned()), "not json");
+    }
+
+    #[test]
+    fn a_fight_saved_with_the_first_ledger_loads_with_rdps_casts_and_casters_empty() {
+        let scratch = Scratch::new("ledger-first");
+        let store = scratch.store();
+        let shield = serde_json::json!({
+            "skill": {"id": 17_420_000, "name": "Yustiel's Power"},
+            "absorbed": 5_116,
+            "hits": 2,
+        });
+        let mut player = empty_player(7, serde_json::json!([shield]));
+        let player_object = player.as_object_mut().unwrap();
+        for key in [
+            "absorbed_given",
+            "shields_given",
+            "control_ms",
+            "controls",
+            "rdps_damage_given",
+            "rdps_damage_received",
+            "rdps_unvalued_damage",
+            "rdps_given",
+            "rdps_received",
+            "rdps_unvalued",
+            "rdps_skills",
+        ] {
+            player_object.remove(key);
+        }
+        let saved = serde_json::json!({
+            "duration_ms": 1000,
+            "enemy_skills": [],
+            "boss_effects": [],
+            "deaths": [],
+            "players": [player],
+        });
+        let old = Fight {
+            snapshot: saved.to_string(),
+            ..kill(10, "Divine Auldor", 1)
+        };
+        let id = store.save(&old, 20_000).unwrap().unwrap().id;
+        let loaded: serde_json::Value =
+            serde_json::from_str(store.load(id).unwrap().snapshot.get()).unwrap();
+        let mut shield = shield;
+        shield["caster"] = serde_json::Value::Null;
+        shield["by"] = serde_json::Value::Null;
+        assert_eq!(
+            loaded,
+            serde_json::json!({
+                "duration_ms": 1000,
+                "enemy_skills": [],
+                "boss_effects": [],
+                "deaths": [],
+                "interrupts": [],
+                "local_casts": [],
+                "players": [empty_player(7, serde_json::json!([shield]))],
+            })
+        );
     }
 
     fn attempt(start_s: u64, boss: &str, duration_s: u64, hp: u64) -> Fight {
