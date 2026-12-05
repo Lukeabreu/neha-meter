@@ -2,6 +2,7 @@ import { type ContributionSplit, type Encounter, type Entity, EntityType, type P
 
 import { classNameToClassId } from "./constants/classes";
 import { bossPlaceLabel } from "./neha/bossPlace";
+import { isHealOnly } from "./neha/healer";
 import { sumUdpsContributed } from "./skill.svelte";
 import { settings } from "./stores.svelte";
 import { abbreviateNumber, getBaseDamage, getRDamage, timestampToMinutesAndSeconds } from "./utils";
@@ -44,7 +45,7 @@ export class EncounterState {
   players = $derived.by(() => {
     if (!this.encounter) return [];
     const entities = Object.values(this.encounter.entities).filter((e) => {
-      if (e.damageStats.damageDealt <= 0) return false;
+      if (e.damageStats.damageDealt <= 0 && !isHealOnly(e)) return false;
       const isValidPlayer = e.entityType === EntityType.PLAYER && e.classId !== 0;
       if (settings.app.general.showEsther) {
         return isValidPlayer || e.entityType === EntityType.ESTHER;
@@ -70,7 +71,7 @@ export class EncounterState {
     if (!this.encounter) return [];
     return Object.values(this.encounter.entities)
       .filter((e) => {
-        if (e.damageStats.damageDealt <= 0) return false;
+        if (e.damageStats.damageDealt <= 0 && !isHealOnly(e)) return false;
 
         return e.entityType === EntityType.PLAYER && e.classId !== 0;
       })
@@ -137,6 +138,7 @@ export class EncounterState {
     let anyPerfect = false;
     let anyDouble = false;
     let anyHealing = false;
+    let anyHealOnly = false;
     const supportNames = new Set<string>();
 
     for (const p of this.players) {
@@ -163,6 +165,7 @@ export class EncounterState {
       if ((p.neha?.outcomes?.perfect_hits ?? 0) > 0) anyPerfect = true;
       if ((p.neha?.outcomes?.double_hits ?? 0) > 0) anyDouble = true;
       if ((p.neha?.healing ?? 0) > 0 || (p.neha?.hps ?? 0) > 0) anyHealing = true;
+      if (isHealOnly(p)) anyHealOnly = true;
 
       for (const skill of Object.values(p.skills)) {
         if (sumUdpsContributed(skill, [1, 3, 5]) > 0) {
@@ -191,6 +194,7 @@ export class EncounterState {
       anyPerfect,
       anyDouble,
       anyHealing,
+      anyHealOnly,
       supportNames
     };
   });
@@ -214,6 +218,8 @@ export class EncounterState {
   anyPerfect = $derived(this.aggregates.anyPerfect);
   anyDouble = $derived(this.aggregates.anyDouble);
   anyHealing = $derived(this.aggregates.anyHealing);
+  /** A listed player healed without dealing damage, so their row has nothing but healing to show. */
+  anyHealOnly = $derived(this.aggregates.anyHealOnly);
   anyUdpsContributions = $derived(this.aggregates.supportNames.size > 0);
   supportNames = $derived(this.aggregates.supportNames);
   anyRdpsContributions = $derived(

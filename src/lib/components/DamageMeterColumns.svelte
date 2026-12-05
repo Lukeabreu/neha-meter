@@ -178,7 +178,7 @@
     // Healing per second
     {
       show(enc) {
-        return enc.curSettings.hps && enc.anyHealing;
+        return (enc.curSettings.hps && enc.anyHealing) || enc.anyHealOnly;
       },
       headerText: "HPS",
       headerTooltip: "Healing per second done to players",

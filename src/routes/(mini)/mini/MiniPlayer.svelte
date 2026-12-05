@@ -6,9 +6,10 @@
   import { damageValue, percentValue } from "#lib/components/Snippets.svelte";
   import type { EncounterState } from "#lib/encounter.svelte.ts";
   import { EntityState } from "#lib/entity.svelte.ts";
+  import { isHealOnly } from "#lib/neha/healer.ts";
   import { settings } from "#lib/stores.svelte.ts";
   import type { Entity } from "#lib/types.ts";
-  import { getClassIcon } from "#lib/utils.ts";
+  import { abbreviateNumberSplit, getClassIcon } from "#lib/utils.ts";
 
   import { previewNdpsDelta } from "./preview";
 
@@ -29,6 +30,8 @@
   $effect(() => {
     tweenedValue.set(width ?? 0);
   });
+
+  let healOnly = $derived(isHealOnly(entity));
 </script>
 
 {#snippet outcomeSummary()}
@@ -54,17 +57,24 @@
 </div>
 <!-- stats -->
 <div class="flex h-6 w-full items-center justify-between truncate px-2">
-  <div>
-    {@render damageValue(state.dpsString)}
-  </div>
-  {#if settings.app.mini.info === "outcomes"}
-    <div class="truncate">
-      {@render outcomeSummary()}
+  {#if healOnly}
+    <div>
+      {@render damageValue(abbreviateNumberSplit(state.hps))}<span class="text-xxs text-gray-300">&nbsp;HPS</span>
     </div>
+    <div>-</div>
   {:else}
     <div>
-      {@render percentValue(state.damagePercentage)}
+      {@render damageValue(state.dpsString)}
     </div>
+    {#if settings.app.mini.info === "outcomes"}
+      <div class="truncate">
+        {@render outcomeSummary()}
+      </div>
+    {:else}
+      <div>
+        {@render percentValue(state.damagePercentage)}
+      </div>
+    {/if}
   {/if}
 </div>
 
