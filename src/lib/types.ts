@@ -2,11 +2,17 @@ import type {
   NehaBossPace,
   NehaBossStagger,
   NehaCapture,
+  NehaDeath,
   NehaDummyRun,
+  NehaEffect,
+  NehaEnemySkill,
+  NehaHealSkill,
   NehaEnrage,
   NehaHitOutcomes,
   NehaMap,
-  NehaSnapshot
+  NehaShield,
+  NehaSnapshot,
+  NehaTakenSkill
 } from "./neha/types";
 
 // Fields the Aion 2 backend sends that have no slot in the upstream shapes. All optional:
@@ -23,6 +29,20 @@ export interface NehaEncounterExtras {
   dummyRun?: NehaDummyRun | null;
   /** On a saved fight without a kill: the health the boss had left, 0 to 100. */
   bossHpPct?: number | null;
+  enemySkills?: NehaEnemySkill[];
+  bossEffects?: NehaEffect[];
+  deaths?: NehaDeath[];
+}
+
+/** What enemies did to a player; damage includes the share barriers took (absorbed). */
+export interface NehaTaken {
+  damage: number;
+  hits: number;
+  evaded: number;
+  parried: number;
+  absorbed: number;
+  skills: NehaTakenSkill[];
+  shields: NehaShield[];
 }
 
 export interface NehaEntityExtras {
@@ -32,6 +52,10 @@ export interface NehaEntityExtras {
   outcomes?: NehaHitOutcomes;
   healing?: number;
   hps?: number;
+  healingReceived?: number;
+  healSkills?: NehaHealSkill[];
+  effects?: NehaEffect[];
+  taken?: NehaTaken;
   dungeon?: string;
   difficulty?: string;
 }

@@ -21,13 +21,8 @@
   let events: Set<UnlistenFn> = new Set();
 
   $effect.pre(() => {
-    settings.app.shortcuts.hideMeter;
-    settings.app.shortcuts.showLogs;
-    settings.app.shortcuts.showLatestEncounter;
-    settings.app.shortcuts.resetSession;
-    settings.app.shortcuts.pauseSession;
-    settings.app.shortcuts.manualSave;
-    settings.app.shortcuts.disableClickthrough;
+    // Reads every combo, so a change to any of them registers them again.
+    Object.values(settings.app.shortcuts);
 
     (async () => {
       await registerShortcuts();
