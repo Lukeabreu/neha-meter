@@ -355,8 +355,11 @@ impl Encounter {
         true
     }
 
-    pub fn set_combat_power(&mut self, id: u64, combat_power: u64) {
-        self.combat_power.insert(id, combat_power);
+    pub fn set_combat_power(&mut self, id: u64, combat_power: Option<u64>) -> bool {
+        match combat_power {
+            Some(combat_power) => self.combat_power.insert(id, combat_power) != Some(combat_power),
+            None => self.combat_power.remove(&id).is_some(),
+        }
     }
 
     /// Deaths, stagger and combat power of a player; `dead_since_ms` counts from `start_ms`.
@@ -1305,7 +1308,7 @@ mod tests {
     #[test]
     fn combat_power_is_kept_across_encounters() {
         let mut encounter = Encounter::new(EncounterOrigin::Live);
-        encounter.set_combat_power(1, 257_757);
+        encounter.set_combat_power(1, Some(257_757));
         feed(&mut encounter, 1_000, 100);
         encounter.reset();
 

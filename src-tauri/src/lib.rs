@@ -207,7 +207,7 @@ impl DemoEncounter {
         if self.tick == 1 {
             encounter.change_map(DEMO_MAP.0, Some(DEMO_MAP.1.to_owned()));
             for (player, combat_power) in demo_players().iter().zip(DEMO_COMBAT_POWER) {
-                encounter.set_combat_power(player.id, combat_power);
+                encounter.set_combat_power(player.id, Some(combat_power));
             }
         }
         if self.boss_hp == 0 {
@@ -969,6 +969,9 @@ fn apply_message(
         }
         combat::FeedMessage::Revive { id, .. } => seen.changed |= encounter.revive(id),
         combat::FeedMessage::Wipe { .. } => seen.changed |= encounter.wipe(),
+        combat::FeedMessage::CombatPower { id, combat_power } => {
+            seen.changed |= encounter.set_combat_power(id, combat_power);
+        }
         combat::FeedMessage::Stagger {
             id,
             gauge,
@@ -1650,6 +1653,10 @@ mod tests {
                     drop: 10,
                     by: Some(1),
                 },
+                combat::FeedMessage::CombatPower {
+                    id: 1,
+                    combat_power: Some(257_757),
+                },
             ],
         );
 
@@ -1667,7 +1674,7 @@ mod tests {
         assert_eq!(player["deaths"], 0);
         assert_eq!(player["dead"], false);
         assert_eq!(player["dead_since_ms"], serde_json::Value::Null);
-        assert_eq!(player["combat_power"], serde_json::Value::Null);
+        assert_eq!(player["combat_power"], 257_757);
         assert_eq!(player["damage"], 100);
         assert!(json.get("total_damage").is_some());
     }

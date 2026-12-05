@@ -13,7 +13,7 @@ use std::{
 use neha_core::{CombatEvent, HitPosition, Player, Skill, TargetKind};
 use neha_protocol::{
     BattleRecord, BuffEndRecord, CombatRecord, DamageRecord, DespawnRecord, HealthRecord, HitSide,
-    IdentityRecord, PartyHealthRecord, PartyRecord, SpawnRecord, StaggerRecord,
+    IdentityRecord, PartyHealthRecord, PartyProfileRecord, PartyRecord, SpawnRecord, StaggerRecord,
 };
 
 use crate::encounter::{Boss, Hit, StaggerGauge};
@@ -71,6 +71,11 @@ pub enum FeedMessage {
     Wipe {
         timestamp_ms: u64,
     },
+    /// The combat power of the player an actor is, `None` when not known.
+    CombatPower {
+        id: u64,
+        combat_power: Option<u64>,
+    },
     /// The stagger gauge of a boss moved; `drop` is what it lost, taken off by the actor
     /// `by` when one hit can be told apart as the cause.
     Stagger {
@@ -118,6 +123,11 @@ pub struct CombatFeed {
     stagger_hits_ms: u64,
     // What a skill takes off the gauge; the damage of the hit does not change it.
     stagger_sizes: HashMap<u32, u64>,
+    // The local character's own frame carries no actor, and the actor changes with the map.
+    local_power: Option<u64>,
+    // By name: a member's profile may come before its actor is in sight.
+    member_power: HashMap<String, u64>,
+    powered: HashSet<u32>,
     show_others: Arc<AtomicBool>,
     sink: Option<mpsc::Sender<FeedMessage>>,
 }
@@ -137,6 +147,9 @@ impl CombatFeed {
             stagger_hits: Vec::new(),
             stagger_hits_ms: 0,
             stagger_sizes: HashMap::new(),
+            local_power: None,
+            member_power: HashMap::new(),
+            powered: HashSet::new(),
             show_others,
             sink: Some(sink),
         }
@@ -152,6 +165,7 @@ impl CombatFeed {
                     if self.local.is_none() {
                         log::info!("combat: local actor={actor_id} from its stats frame");
                         self.local = Some(actor_id);
+                        self.send_power(actor_id, self.local_power);
                     }
                 }
                 CombatRecord::Damage(damage) => {
@@ -210,10 +224,15 @@ impl CombatFeed {
                 }
                 CombatRecord::BuffEnd(end) => self.buff_end(timestamp_ms, end, &mut hits),
                 CombatRecord::Stagger(stagger) => self.stagger(timestamp_ms, stagger, &mut hits),
-                CombatRecord::Buff(_)
-                | CombatRecord::SkillUse(_)
-                | CombatRecord::CombatPower(_)
-                | CombatRecord::PartyProfile(_) => {}
+                // Several come in a row on a change of map, the last one complete.
+                CombatRecord::CombatPower(power) => {
+                    self.local_power = Some(u64::from(power.combat_power));
+                    if let Some(local) = self.local {
+                        self.send_power(local, self.local_power);
+                    }
+                }
+                CombatRecord::PartyProfile(profile) => self.profile(&profile),
+                CombatRecord::Buff(_) | CombatRecord::SkillUse(_) => {}
             }
         }
         self.flush(&mut hits);
@@ -468,6 +487,42 @@ impl CombatFeed {
         }
     }
 
+    fn send_power(&mut self, actor_id: u32, combat_power: Option<u64>) {
+        let had = match combat_power {
+            Some(_) => !self.powered.insert(actor_id),
+            None => self.powered.remove(&actor_id),
+        };
+        if combat_power.is_none() && !had {
+            return;
+        }
+        self.send(FeedMessage::CombatPower {
+            id: u64::from(actor_id),
+            combat_power,
+        });
+    }
+
+    fn profile(&mut self, profile: &PartyProfileRecord) {
+        let combat_power = u64::from(profile.combat_power);
+        log::info!(
+            "combat: profile name={} actor={:?} combat_power={combat_power}",
+            profile.name,
+            profile.actor_id
+        );
+        self.member_power.insert(profile.name.clone(), combat_power);
+        let mut actors: Vec<u32> = self
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.name == profile.name)
+            .map(|(actor_id, _)| *actor_id)
+            .chain(profile.actor_id)
+            .collect();
+        actors.sort_unstable();
+        actors.dedup();
+        for actor_id in actors {
+            self.send_power(actor_id, Some(combat_power));
+        }
+    }
+
     fn identify(&mut self, identity: IdentityRecord) {
         let actor = Actor {
             name: identity.name,
@@ -486,6 +541,13 @@ impl CombatFeed {
                 self.local = Some(identity.actor_id);
                 self.send(FeedMessage::LocalPlayer(actor.name.clone()));
             }
+            // An id is given to someone else after a despawn, so a power it had goes too.
+            let combat_power = actor
+                .local
+                .then_some(self.local_power)
+                .flatten()
+                .or_else(|| self.member_power.get(&actor.name).copied());
+            self.send_power(identity.actor_id, combat_power);
             self.actors.insert(identity.actor_id, actor);
         }
     }
@@ -766,7 +828,8 @@ fn class_of_skill(raw_skill_id: u32) -> Option<Class> {
 #[cfg(test)]
 mod tests {
     use neha_protocol::{
-        DespawnRecord, HealthRecord, MapRecord, PartyMember, PartyRecord, SpawnRecord,
+        CombatPowerRecord, DespawnRecord, HealthRecord, MapRecord, PartyMember, PartyProfileRecord,
+        PartyRecord, SpawnRecord,
     };
 
     use super::*;
@@ -1955,5 +2018,82 @@ mod tests {
                 broken: true
             }
         );
+    }
+
+    fn powers(messages: &[FeedMessage]) -> Vec<(u64, Option<u64>)> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                FeedMessage::CombatPower { id, combat_power } => Some((*id, *combat_power)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn own_power(combat_power: u32) -> (u64, CombatRecord) {
+        (
+            1,
+            CombatRecord::CombatPower(CombatPowerRecord { combat_power }),
+        )
+    }
+
+    fn profile(name: &str, actor_id: Option<u32>, combat_power: u32) -> (u64, CombatRecord) {
+        (
+            1,
+            CombatRecord::PartyProfile(PartyProfileRecord {
+                character_id: 7,
+                server: 2_403,
+                name: name.to_owned(),
+                job: 20,
+                level: 45,
+                combat_power,
+                actor_id,
+            }),
+        )
+    }
+
+    #[test]
+    fn local_combat_power_is_the_last_of_its_own_frames() {
+        let (mut feed, events) = feed();
+        feed.apply([
+            own_power(196_751),
+            own_power(217_749),
+            own_power(257_757),
+            identity(300, "Neha", 26, true),
+        ]);
+        assert_eq!(powers(&events.others()), [(300, Some(257_757))]);
+
+        feed.apply([own_power(258_000)]);
+        assert_eq!(powers(&events.others()), [(300, Some(258_000))]);
+    }
+
+    #[test]
+    fn member_combat_power_comes_from_the_profile_by_actor_or_by_name() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        let _ = events.others();
+        feed.apply([
+            profile("Kael", Some(301), 241_310),
+            profile("Rin", None, 198_455),
+            identity(304, "Rin", 30, false),
+            identity(305, "Stranger", 7, false),
+            identity(301, "Stranger", 7, false),
+        ]);
+
+        assert_eq!(
+            powers(&events.others()),
+            [(301, Some(241_310)), (304, Some(198_455)), (301, None)],
+            "an id given to someone else loses the power it had"
+        );
+    }
+
+    #[test]
+    fn profile_of_a_member_already_named_reaches_its_actor() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        let _ = events.others();
+        feed.apply([profile("Mira", None, 236_902)]);
+
+        assert_eq!(powers(&events.others()), [(302, Some(236_902))]);
     }
 }
