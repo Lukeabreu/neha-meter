@@ -271,3 +271,10 @@ test("DETAILS shows each death with its killer and the hits before it", () => {
   );
   assert.equal(death.rows[1]!.cells[2]!.title, "2,502");
 });
+
+test("SELF on a fight without heals by skill still shows the healing total", () => {
+  const old = { ...snapshot, players: [player("Nehalem", 1001, { healing: 100300 })] };
+  const heals = selfView(encounterOf(old)).sections.find((section) => section.key === "heal-skills")!;
+  assert.equal(heals.rows[0]!.label, "All heals");
+  assert.equal(heals.rows[0]!.cells[0]!.title, "100,300");
+});

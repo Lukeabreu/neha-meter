@@ -155,12 +155,12 @@ export function playerEffectsView(enc: Encounter, entity: Entity, split: boolean
         )
       ]
     : [effectSection("buffs", `Buffs on ${entity.name}`, buffs, enc.duration)];
-  if (received > 0 && healSection.rows.length === 0) {
+  if ((healing > 0 || received > 0) && healSection.rows.length === 0) {
     healSection.rows.push({
-      key: "received",
-      label: "Healing received",
+      key: "total",
+      label: "All heals",
       bar: 0,
-      cells: [amount(received), { text: "" }, { text: "" }, { text: "" }, { text: "" }]
+      cells: [amount(healing), { text: "" }, { text: "" }, { text: "" }, { text: "" }]
     });
   }
   return view(
