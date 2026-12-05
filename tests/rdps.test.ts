@@ -323,6 +323,19 @@ test("a fight saved before buff credit has none, and its tabs leave the rDPS par
   assert.equal(section(partyView(oldEnc), "rdps"), undefined);
   assert.equal(section(bossView(oldEnc), "interrupts"), undefined);
   assert.equal(section(selfView(oldEnc), "casts"), undefined);
+  // As the backend loads it: every credit present and 0.
+  const zeroed: NehaSnapshot = {
+    ...old,
+    players: [
+      player("Nehalem", {
+        damage: 1000,
+        rdps_damage_given: 0,
+        rdps_damage_received: 0,
+        rdps_unvalued_damage: 0,
+      }),
+    ],
+  };
+  assert.equal(section(partyView(encounterOf(zeroed)), "rdps"), undefined);
 });
 
 test("PARTY ranks rDPS by player and marks numbers resting on unvalued effects", () => {
