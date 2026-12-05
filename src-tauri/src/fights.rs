@@ -122,7 +122,7 @@ impl Fight {
             .as_ref()
             .filter(|run| dummy && run.state == RunState::Finished);
         let mut players: Vec<_> = update.snapshot.players.iter().collect();
-        players.sort_by(|a, b| b.stats.damage.cmp(&a.stats.damage));
+        players.sort_by_key(|player| std::cmp::Reverse(player.stats.damage));
         let kept = match boss {
             Some(_) if dummy => run.is_some(),
             Some(_) => players.iter().any(|player| player.stats.damage > 0),
