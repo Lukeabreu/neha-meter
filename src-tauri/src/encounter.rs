@@ -252,6 +252,15 @@ impl Encounter {
         let Some(boss) = self.boss.as_ref() else {
             return;
         };
+        if !self.has_hits() {
+            log::info!(
+                "encounter: boss fight dropped, {reason}, nobody counted hit {} actor={}",
+                boss.name,
+                boss.id
+            );
+            self.boss = None;
+            return;
+        }
         log::info!(
             "encounter: boss try, {reason}: {} actor={} hp={}/{} deaths={} stagger_unattributed={} heals_left_out={}",
             boss.name,
@@ -262,11 +271,7 @@ impl Encounter {
             self.stagger_unattributed,
             self.heals_left_out
         );
-        if self.has_hits() {
-            self.ended = true;
-        } else {
-            self.boss = None;
-        }
+        self.ended = true;
     }
 
     fn boss_fight_running(&self) -> bool {

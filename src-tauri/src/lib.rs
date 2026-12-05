@@ -867,75 +867,10 @@ fn run_feed(
             let mut hit_seen = false;
             let mut changed = false;
             for message in std::iter::once(first).chain(incoming.try_iter()) {
-                match message {
-                    combat::FeedMessage::Hits(hits) => {
-                        for hit in hits {
-                            match encounter.observe(hit.timestamp_ms, hit.boss.as_ref()) {
-                                Observed::Held => continue,
-                                // The windows restart their clocks on the idle-to-active
-                                // change, so they are shown the cleared meter before the
-                                // first new hit.
-                                Observed::Fresh => updates.push(state.update(&encounter)),
-                                Observed::Running => {}
-                            }
-                            hit_seen = true;
-                            if let Some(event) = hit.event
-                                && !paused
-                            {
-                                encounter.apply(event);
-                                applied += 1;
-                            }
-                        }
-                    }
-                    combat::FeedMessage::BossHealth {
-                        timestamp_ms,
-                        id,
-                        hp,
-                    } => changed |= encounter.health(id, hp, timestamp_ms),
-                    combat::FeedMessage::BossDespawn {
-                        timestamp_ms,
-                        id,
-                        died,
-                    } => changed |= encounter.despawn(id, died, timestamp_ms),
-                    combat::FeedMessage::HealsLeftOut(healed) => encounter.leave_out_heals(healed),
-                    combat::FeedMessage::BossCombat {
-                        timestamp_ms,
-                        boss,
-                        in_combat,
-                    } => match encounter.combat(&boss, in_combat, timestamp_ms) {
-                        Some(Observed::Fresh) => {
-                            updates.push(state.update(&encounter));
-                            hit_seen = true;
-                        }
-                        Some(_) => {
-                            changed = true;
-                            hit_seen |= in_combat;
-                        }
-                        None => {}
-                    },
-                    // The map table is not in the catalog yet: only the id goes out.
-                    combat::FeedMessage::Map { id, .. } => {
-                        encounter.change_map(id, None);
-                        changed = true;
-                    }
-                    combat::FeedMessage::Death { timestamp_ms, id } => {
-                        changed |= encounter.death(id, timestamp_ms);
-                    }
-                    combat::FeedMessage::Revive { id, .. } => changed |= encounter.revive(id),
-                    combat::FeedMessage::Wipe { .. } => changed |= encounter.wipe(),
-                    combat::FeedMessage::Stagger {
-                        id,
-                        gauge,
-                        drop,
-                        by,
-                        ..
-                    } => changed |= encounter.stagger(id, gauge, drop, by),
-                    combat::FeedMessage::LocalPlayer(name) => {
-                        if let Ok(mut local_player) = state.local_player.lock() {
-                            *local_player = Some(name);
-                        }
-                    }
-                }
+                let seen = apply_message(state, &mut encounter, message, paused, &mut updates);
+                hit_seen |= seen.hit;
+                changed |= seen.changed;
+                applied += seen.applied;
             }
             if hit_seen {
                 quiet_at = Some(Instant::now() + encounter.idle_window());
@@ -957,6 +892,97 @@ fn run_feed(
         emit(update);
     }
     applied
+}
+
+#[derive(Debug, Default)]
+struct Applied {
+    /// Something showed the fight is going on.
+    hit: bool,
+    /// What the windows show changed.
+    changed: bool,
+    applied: u64,
+}
+
+/// Applies one message of the capture to the encounter. `updates` gets the states the
+/// windows must see before the message's own, such as the cleared meter of a new fight.
+fn apply_message(
+    state: &AppState,
+    encounter: &mut Encounter,
+    message: combat::FeedMessage,
+    paused: bool,
+    updates: &mut Vec<MeterUpdate>,
+) -> Applied {
+    let mut seen = Applied::default();
+    match message {
+        combat::FeedMessage::Hits(hits) => {
+            for hit in hits {
+                match encounter.observe(hit.timestamp_ms, hit.boss.as_ref()) {
+                    Observed::Held => continue,
+                    // The windows restart their clocks on the idle-to-active
+                    // change, so they are shown the cleared meter before the
+                    // first new hit.
+                    Observed::Fresh => updates.push(state.update(encounter)),
+                    Observed::Running => {}
+                }
+                seen.hit = true;
+                if let Some(event) = hit.event
+                    && !paused
+                {
+                    encounter.apply(event);
+                    seen.applied += 1;
+                }
+            }
+        }
+        combat::FeedMessage::BossHealth {
+            timestamp_ms,
+            id,
+            hp,
+        } => seen.changed |= encounter.health(id, hp, timestamp_ms),
+        combat::FeedMessage::BossDespawn {
+            timestamp_ms,
+            id,
+            died,
+        } => seen.changed |= encounter.despawn(id, died, timestamp_ms),
+        combat::FeedMessage::HealsLeftOut(healed) => encounter.leave_out_heals(healed),
+        combat::FeedMessage::BossCombat {
+            timestamp_ms,
+            boss,
+            in_combat,
+        } => match encounter.combat(&boss, in_combat, timestamp_ms) {
+            Some(Observed::Fresh) => {
+                updates.push(state.update(encounter));
+                seen.hit = true;
+            }
+            Some(_) => {
+                seen.changed = true;
+                seen.hit |= in_combat;
+            }
+            None => {}
+        },
+        // The map table is not in the catalog yet: only the id goes out.
+        combat::FeedMessage::Map { id, .. } => {
+            encounter.change_map(id, None);
+            seen.changed = true;
+        }
+        combat::FeedMessage::Death { timestamp_ms, id } => {
+            seen.changed |= encounter.death(id, timestamp_ms);
+        }
+        combat::FeedMessage::Revive { id, .. } => seen.changed |= encounter.revive(id),
+        combat::FeedMessage::Wipe { .. } => seen.changed |= encounter.wipe(),
+        combat::FeedMessage::Stagger {
+            id,
+            gauge,
+            drop,
+            by,
+            ..
+        } => seen.changed |= encounter.stagger(id, gauge, drop, by),
+        combat::FeedMessage::LocalPlayer(name) => {
+            if let Ok(mut local_player) = state.local_player.lock() {
+                *local_player = Some(name);
+            }
+        }
+    }
+    seen
 }
 
 fn end_encounter(state: &AppState) -> Option<MeterUpdate> {
