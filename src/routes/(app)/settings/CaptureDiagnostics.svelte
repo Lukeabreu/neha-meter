@@ -12,12 +12,20 @@
   const cell = (value: unknown) =>
     typeof value === "number" ? value.toLocaleString() : isRow(value) ? JSON.stringify(value) : String(value ?? "");
 
+  // Flows nest their counters (reassembly, framing); one column per leaf keeps the table flat.
+  const flatten = (row: Row, prefix = ""): Row =>
+    Object.fromEntries(
+      Object.entries(row).flatMap(([key, value]) =>
+        isRow(value) ? Object.entries(flatten(value, `${prefix}${key}.`)) : [[`${prefix}${key}`, value]]
+      )
+    );
+
   async function refresh() {
     const result = await getCaptureDiagnostics();
     if (isRow(result)) {
       totals = isRow(result.totals) ? result.totals : null;
       const list = Object.values(result).find(Array.isArray) as unknown[] | undefined;
-      flows = (list ?? []).filter(isRow);
+      flows = (list ?? []).filter(isRow).map((flow) => flatten(flow));
     } else {
       totals = null;
       flows = [];

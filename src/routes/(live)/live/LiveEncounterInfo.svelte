@@ -50,6 +50,8 @@
   const showTwo = new MediaQuery("min-width: 470px");
   const showThree = new MediaQuery("min-width: 480px");
   const showFour = new MediaQuery("min-width: 490px");
+  const showEnrage = new MediaQuery("min-width: 600px");
+  const showPace = new MediaQuery("min-width: 680px");
   const minHeight = new MediaQuery("min-height: 200px");
 </script>
 
@@ -70,7 +72,7 @@
   <div data-tauri-drag-region class="flex w-full items-center justify-between">
     <!-- encounter info -->
     <!-- time, dmg, dps, ttk -->
-    <div data-tauri-drag-region class="flex cursor-default items-center gap-1">
+    <div data-tauri-drag-region class="flex min-w-0 cursor-default items-center gap-1 overflow-hidden whitespace-nowrap">
       {#if settings.app.general.bossOnlyDamage}
         <QuickTooltip tooltip="Boss Only Damage">
           <img src="/images/icons/boss.png" alt="Boss Only Damage" class="size-5 shrink-0" data-tauri-drag-region />
@@ -87,7 +89,7 @@
           enc.totalDamageDealt.toLocaleString()
         )}
         {@render dataInfo("T. DPS", "Total DPS", abbreviateNumber(enc.dps), Math.round(enc.dps).toLocaleString())}
-        {#if enc.bossPace}
+        {#if enc.bossPace && showPace.current}
           {@render dataInfo(
             "B. DPS",
             "Boss DPS, recent",
@@ -99,7 +101,7 @@
         {#if enc.timeToKill}
           {@render dataInfo("TTK", "Time to Kill", enc.timeToKill, enc.timeToKill)}
         {/if}
-        {#if enc.enrage}
+        {#if enc.enrage && showEnrage.current}
           {@render dataInfo("ENR", "Enrage", enc.enrage.text, enc.enrage.tooltip, enrageClass[enc.enrage.tone])}
         {/if}
         {#if enc.captureLoss}
@@ -112,7 +114,7 @@
 
     {#if !screenshot.state}
       <!-- menu icons depending on how big window is -->
-      <div class="flex items-center gap-0.5 text-neutral-300">
+      <div class="flex shrink-0 items-center gap-0.5 text-neutral-300">
         {#if minWidth.current}
           <button class="group" onclick={() => openMostRecentEncounter()}>
             <QuickTooltip tooltip="Open Recent Log">
