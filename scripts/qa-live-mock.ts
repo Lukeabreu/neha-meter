@@ -114,7 +114,7 @@ export const qaLiveMock = `(() => {
       window.__NEHA_QA__.clickthrough = args.set;
       return null;
     }
-    if (command === "plugin:app|version") return "0.1.6-qa";
+    if (command === "plugin:app|version") return "0.1.7-qa";
     if (command === "get_status") return structuredClone(window.__NEHA_QA__.status);
     if (command === "get_snapshot") return structuredClone(window.__NEHA_QA__.snapshot);
     if (command === "reset_meter") return ${JSON.stringify(idleSnapshot)};
