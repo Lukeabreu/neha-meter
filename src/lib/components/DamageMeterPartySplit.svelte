@@ -7,6 +7,7 @@
   import { flip } from "svelte/animate";
 
   import DamageMeterHeader from "./DamageMeterHeader.svelte";
+  import { logColumns } from "./DamageMeterColumns.svelte";
   import PlayerRow from "./PlayerRow.svelte";
 
   interface Props {
@@ -15,6 +16,11 @@
   }
 
   let { enc, inspectPlayer }: Props = $props();
+
+  const compactColumns = new Set(["DMG", "DPS", "D%"]);
+  const compactLive = $derived(
+    enc.live && !logColumns.some((column) => !compactColumns.has(column.headerText) && column.show(enc))
+  );
 
   // array of party members
   const parties = $derived.by(() => {
@@ -89,7 +95,12 @@
 
 <div class="flex flex-col space-y-2">
   {#each partiesWithEsthers.filter((p) => p.members.length > 0) as party (party.title)}
-    <table class="isolate w-full table-fixed" class:live-damage-table={enc.live}>
+    <table
+      class="isolate w-full table-fixed"
+      class:live-damage-table={enc.live}
+      class:live-damage-table-compact={compactLive}
+      data-live-layout={enc.live ? (compactLive ? "compact" : "detailed") : undefined}
+    >
       <thead class="z-40 h-6 {enc.live ? 'sticky top-0' : ''}">
         <tr class="bg-neutral-900">
           <th class="relative w-7 px-2 font-normal tracking-tight whitespace-nowrap">

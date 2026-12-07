@@ -6,10 +6,12 @@
     resetRequest,
     saveRequest,
     setClickthrough,
-    toggleMeterPause
+    toggleMeterPause,
+    type NehaStatus
   } from "#lib/api.ts";
   import LiveShareButton from "#lib/components/LiveShareButton.svelte";
   import { nehaFeatures } from "#lib/neha/features.ts";
+  import { fpsTone, pingTone, type StatusTone } from "#lib/neha/status.ts";
   import QuickTooltip from "#lib/components/QuickTooltip.svelte";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import {
@@ -39,11 +41,17 @@
 
   let {
     enc,
+    status,
     screenshotDiv,
     copyList
-  }: { enc: EncounterState; screenshotDiv?: HTMLElement; copyList?: () => void } = $props();
+  }: { enc: EncounterState; status: NehaStatus; screenshotDiv?: HTMLElement; copyList?: () => void } = $props();
 
   const appWindow = getCurrentWebviewWindow();
+  const toneClass: Record<StatusTone, string> = {
+    good: "text-lime-300",
+    fair: "text-amber-300",
+    bad: "text-red-300"
+  };
 
   const {
     elements: { menu, item, trigger, arrow },
@@ -77,6 +85,13 @@
   const minHeight = new MediaQuery("min-height: 200px");
   const reduceMotion = new MediaQuery("(prefers-reduced-motion: reduce)");
   let localEntity = $derived(enc.encounter?.entities[enc.localPlayer]);
+  let localClassColor = $derived.by(() => {
+    if (settings.app.general.constantLocalPlayerColor) return settings.classColors["Local"];
+    if (localEntity && Object.hasOwn(settings.classColors, localEntity.class)) {
+      return settings.classColors[localEntity.class];
+    }
+    return "#fff";
+  });
 
   function lockMeter() {
     misc.locked = !misc.locked;
@@ -103,7 +118,24 @@
   </div>
 {/snippet}
 
-<div class="meter-header flex h-9 shrink-0 items-center border-b px-1 pr-2" data-meter-surface>
+{#snippet statusMetric(label: string, value: number, unit: string, tone: StatusTone, testid: string)}
+  <span
+    class="meter-status-pill {toneClass[tone]}"
+    title="{label}: {value} {unit} ({tone})"
+    aria-label="{label}: {value} {unit}"
+    data-tone={tone}
+    data-testid={testid}
+  >
+    <span class="meter-status-label">{label}</span>
+    <span class="meter-status-value">{value}<span class="meter-status-unit">{unit}</span></span>
+  </span>
+{/snippet}
+
+<div
+  class="meter-header flex h-9 shrink-0 items-center border-b px-1 pr-2"
+  style:--local-class-color={localClassColor}
+  data-meter-surface
+>
   <div data-tauri-drag-region class="flex w-full items-center justify-between">
     <!-- encounter info -->
     <!-- time, dmg, dps, ttk -->
@@ -116,7 +148,13 @@
           data-tauri-drag-region
         />
         <div class="meter-identity-text" data-tauri-drag-region>
-          <span class="meter-player-name" data-tauri-drag-region>{enc.localPlayer || "Neha"}</span>
+          <span
+            class="meter-player-name"
+            style:color={localEntity ? `color-mix(in oklab, ${localClassColor} 82%, white)` : undefined}
+            data-tauri-drag-region
+          >
+            {enc.localPlayer || "Neha"}
+          </span>
           {#if settings.app.general.showGearScore && localEntity?.combatPower}
             <span class="meter-player-cp" data-tauri-drag-region>{abbreviateNumber(localEntity.combatPower)} CP</span>
           {/if}
@@ -159,6 +197,14 @@
     {#if !screenshot.state}
       <!-- menu icons depending on how big window is -->
       <div class="flex shrink-0 items-center gap-0.5 text-neutral-300">
+        <div class="meter-header-status" aria-label="Live status">
+          {#if settings.app.meter.showPing && status.ping_ms !== null}
+            {@render statusMetric("PING", status.ping_ms, "ms", pingTone(status.ping_ms), "meter-ping")}
+          {/if}
+          {#if settings.app.meter.showFps && status.fps !== null}
+            {@render statusMetric("FPS", status.fps, "", fpsTone(status.fps), "meter-fps")}
+          {/if}
+        </div>
         {#if minWidth.current}
           <button class="meter-icon-button group" onclick={() => openMostRecentEncounter()} aria-label="Open Recent Log">
             <QuickTooltip tooltip="Open Recent Log">
