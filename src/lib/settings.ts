@@ -146,6 +146,9 @@ export interface MeterSettings extends CommonSettings {
   minimal: boolean;
   /** A button in the live meter's header that copies the list on screen as text. */
   copyButton: boolean;
+  showPing: boolean;
+  showFps: boolean;
+  showEnergy: boolean;
   /** Hides the live and mini meter outside fights, 10 s after the last one. */
   combatOnly: boolean;
   /** Strength of the background behind the rows, 0 to 1; text and bars keep their colour. */
@@ -284,6 +287,9 @@ export const defaultSettings: AppSettings = {
     focusMode: false,
     minimal: false,
     copyButton: true,
+    showPing: false,
+    showFps: false,
+    showEnergy: false,
     combatOnly: false,
     background: 1,
     font: "default",

@@ -2,6 +2,7 @@ mod combat;
 mod dummy;
 mod encounter;
 mod fights;
+mod fps;
 mod ledger;
 mod live;
 mod logging;
@@ -60,10 +61,19 @@ const FEED_HEARTBEAT: Duration = Duration::from_secs(1);
 const DUMMY_RUNS_FILE: &str = "dummy_runs.json";
 const FIGHTS_FILE: &str = "fights.db";
 
+#[derive(Debug, Default, Clone, Copy, Serialize)]
+struct PlayerStatus {
+    ping_ms: Option<u64>,
+    energy: Option<u32>,
+    fps: Option<u64>,
+}
+
 struct AppState {
     origin: EncounterOrigin,
     encounter: Mutex<Encounter>,
     local_player: Arc<Mutex<Option<String>>>,
+    status: Arc<Mutex<PlayerStatus>>,
+    fps: fps::FpsMonitor,
     // Told by the windows, and stored with the fights that end while it is so.
     boss_only_damage: Arc<AtomicBool>,
     // `None` when fights are not saved: no live session, or no database to save them in.
@@ -89,10 +99,13 @@ impl AppState {
 
     fn with_encounter(origin: EncounterOrigin, encounter: Encounter) -> Self {
         let local_player = (origin == EncounterOrigin::Demo).then(|| DEMO_LOCAL_PLAYER.to_owned());
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
         Self {
             origin,
             encounter: Mutex::new(encounter),
             local_player: Arc::new(Mutex::new(local_player)),
+            fps: fps::FpsMonitor::new(status.clone()),
+            status,
             boss_only_damage: Arc::new(AtomicBool::new(true)),
             keeper: None,
             paused: AtomicBool::new(false),
@@ -102,7 +115,12 @@ impl AppState {
     }
 
     fn update(&self, encounter: &Encounter) -> MeterUpdate {
-        meter_update(encounter, &self.local_player, self.capture.as_ref())
+        meter_update(
+            encounter,
+            &self.local_player,
+            &self.status,
+            self.capture.as_ref(),
+        )
     }
 
     /// Has the fights that end from now on saved by `keeper`. Only a live session has
@@ -117,6 +135,7 @@ impl AppState {
 
     fn tell_endings(&mut self, keeper: fights::Keeper) {
         let local_player = self.local_player.clone();
+        let status = self.status.clone();
         let capture = self.capture.clone();
         let boss_only_damage = self.boss_only_damage.clone();
         let offered = keeper.clone();
@@ -124,7 +143,7 @@ impl AppState {
             encounter.on_end(Box::new(move |encounter| {
                 // Without a boss only a save by hand keeps the fight.
                 if encounter.boss().is_some() {
-                    let update = meter_update(encounter, &local_player, capture.as_ref());
+                    let update = meter_update(encounter, &local_player, &status, capture.as_ref());
                     offered.offer(update, false, boss_only_damage.load(Ordering::Relaxed));
                 }
             }));
@@ -136,9 +155,13 @@ impl AppState {
 fn meter_update(
     encounter: &Encounter,
     local_player: &Mutex<Option<String>>,
+    status: &Mutex<PlayerStatus>,
     capture: Option<&live::CaptureHealth>,
 ) -> MeterUpdate {
     let now_ms = now_ms();
+    let status = status
+        .lock()
+        .map_or_else(|_| PlayerStatus::default(), |status| *status);
     let snapshot = encounter.snapshot(now_ms);
     let (time_to_kill_ms, enrage) = encounter.outlook(&snapshot, now_ms);
     let capture = capture.map(|capture| capture.totals().state(encounter.started_at_ms(&snapshot)));
@@ -147,6 +170,9 @@ fn meter_update(
         local_player: local_player
             .lock()
             .map_or(None, |local_player| local_player.clone()),
+        ping_ms: status.ping_ms,
+        energy: status.energy,
+        fps: status.fps,
         ended: encounter.ended(),
         boss: encounter.boss().cloned(),
         cleared: encounter.cleared(),
@@ -296,6 +322,9 @@ struct MeterUpdate {
     #[serde(flatten)]
     snapshot: EncounterView,
     local_player: Option<String>,
+    ping_ms: Option<u64>,
+    energy: Option<u32>,
+    fps: Option<u64>,
     ended: bool,
     boss: Option<Boss>,
     cleared: bool,
@@ -661,6 +690,20 @@ fn toggle_pause(state: tauri::State<'_, AppState>) -> bool {
     let paused = !state.paused.fetch_xor(true, Ordering::Relaxed);
     log::info!("toggle_pause: paused={paused}");
     paused
+}
+
+#[tauri::command]
+fn set_fps_enabled(state: tauri::State<'_, AppState>, enabled: bool) {
+    log::info!("set_fps_enabled: enabled={enabled}");
+    state.fps.set_enabled(enabled);
+}
+
+#[tauri::command]
+fn get_status(state: tauri::State<'_, AppState>) -> PlayerStatus {
+    state
+        .status
+        .lock()
+        .map_or_else(|_| PlayerStatus::default(), |status| *status)
 }
 
 fn with_encounter<T>(
@@ -1326,6 +1369,22 @@ fn apply_message(
             encounter.runs_mut().set_outside_buffed(on);
             seen.changed = encounter.runs().running();
         }
+        combat::FeedMessage::Latency { ping_ms, .. } => {
+            if let Ok(mut status) = state.status.lock()
+                && status.ping_ms != Some(ping_ms)
+            {
+                status.ping_ms = Some(ping_ms);
+                seen.changed = true;
+            }
+        }
+        combat::FeedMessage::Energy { energy, .. } => {
+            if let Ok(mut status) = state.status.lock()
+                && status.energy != Some(energy)
+            {
+                status.energy = Some(energy);
+                seen.changed = true;
+            }
+        }
         combat::FeedMessage::LocalPlayer(name) => {
             encounter.runs_mut().set_character(name.clone());
             if let Ok(mut local_player) = state.local_player.lock() {
@@ -1456,6 +1515,8 @@ pub fn run() {
             get_capture_diagnostics,
             reset_meter,
             toggle_pause,
+            set_fps_enabled,
+            get_status,
             get_dummy_settings,
             get_dummy_records,
             set_dummy_auto,
@@ -3128,6 +3189,10 @@ mod tests {
                 snapshot["started_at_ms"],
                 snapshot["map"]
             );
+            println!(
+                "  ping_ms={} energy={}",
+                snapshot["ping_ms"], snapshot["energy"]
+            );
             for player in snapshot["players"].as_array().unwrap() {
                 let fields = [
                     "damage",
@@ -3275,5 +3340,40 @@ mod tests {
         assert_eq!(rows, [("Neha", 500), ("Kael", 300), ("#704", 50)]);
         assert_eq!(shown["boss"]["name"], "Divine Auldor");
         assert_eq!(shown["total_damage"], 850);
+    }
+
+    #[test]
+    fn ping_and_energy_reach_the_snapshot_without_opening_a_fight() {
+        let state = state(EncounterOrigin::Live, NEVER);
+        let mut updates = Vec::new();
+        {
+            let mut encounter = state.encounter.lock().unwrap();
+            let ping = apply_message(
+                &state,
+                &mut encounter,
+                combat::FeedMessage::Latency {
+                    timestamp_ms: 1_000,
+                    ping_ms: 24,
+                },
+                false,
+                &mut updates,
+            );
+            assert!(ping.changed);
+            let energy = apply_message(
+                &state,
+                &mut encounter,
+                combat::FeedMessage::Energy {
+                    timestamp_ms: 1_001,
+                    energy: 750,
+                },
+                false,
+                &mut updates,
+            );
+            assert!(energy.changed);
+        }
+        let update = state.update(&state.encounter.lock().unwrap());
+        assert_eq!((update.ping_ms, update.energy), (Some(24), Some(750)));
+        assert_eq!(update.snapshot.status, MeterStatus::Idle);
+        assert!(update.snapshot.players.is_empty());
     }
 }

@@ -70,6 +70,15 @@ export const toggleEncounterFavorite = (id: number): Promise<boolean> =>
 
 export const setClickthrough = (set: boolean): Promise<void> => invoke("set_clickthrough", { set });
 
+export interface NehaStatus {
+  ping_ms: number | null;
+  energy: number | null;
+  fps: number | null;
+}
+
+export const setFpsEnabled = (enabled: boolean): Promise<void> => invoke("set_fps_enabled", { enabled });
+export const getStatus = (): Promise<NehaStatus> => invoke("get_status");
+
 // The shortcut that locks the meter runs in the logs window; the meter learns of it here.
 export const emitClickthrough = (set: boolean): Promise<void> => emit("clickthrough-changed", set);
 

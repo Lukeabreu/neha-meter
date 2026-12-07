@@ -11,10 +11,10 @@ tauri-build = { version = "2.5.3", features = [] }
 
 [dependencies]
 log = "0.4.35"
-neha-capture = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "f5547e937717c8a3ba5286f2cfd048c57d0120b4" }
-neha-catalog = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "f5547e937717c8a3ba5286f2cfd048c57d0120b4" }
-neha-core = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "f5547e937717c8a3ba5286f2cfd048c57d0120b4" }
-neha-protocol = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "f5547e937717c8a3ba5286f2cfd048c57d0120b4" }
+neha-capture = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "2ff0f5f66fb3dde709b618d72ab1ab5ba243e496" }
+neha-catalog = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "2ff0f5f66fb3dde709b618d72ab1ab5ba243e496" }
+neha-core = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "2ff0f5f66fb3dde709b618d72ab1ab5ba243e496" }
+neha-protocol = { git = "ssh://git@github.com/Lukeabreu/neha-core.git", rev = "2ff0f5f66fb3dde709b618d72ab1ab5ba243e496" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
 serde_json = { version = "1.0", features = ["raw_value"] }
@@ -23,6 +23,9 @@ tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-log = "2.10.2"
 tauri-plugin-updater = "2.14.1"
 tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Performance"] }
 
 [features]
 default = ["custom-protocol"]

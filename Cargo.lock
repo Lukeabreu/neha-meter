@@ -2191,12 +2191,13 @@ dependencies = [
  "tauri-plugin-log",
  "tauri-plugin-updater",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "neha-capture"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=f5547e937717c8a3ba5286f2cfd048c57d0120b4#f5547e937717c8a3ba5286f2cfd048c57d0120b4"
+source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=2ff0f5f66fb3dde709b618d72ab1ab5ba243e496#2ff0f5f66fb3dde709b618d72ab1ab5ba243e496"
 dependencies = [
  "etherparse 0.18.3",
  "serde",
@@ -2208,7 +2209,7 @@ dependencies = [
 [[package]]
 name = "neha-catalog"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=f5547e937717c8a3ba5286f2cfd048c57d0120b4#f5547e937717c8a3ba5286f2cfd048c57d0120b4"
+source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=2ff0f5f66fb3dde709b618d72ab1ab5ba243e496#2ff0f5f66fb3dde709b618d72ab1ab5ba243e496"
 dependencies = [
  "serde_json",
 ]
@@ -2216,7 +2217,7 @@ dependencies = [
 [[package]]
 name = "neha-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=f5547e937717c8a3ba5286f2cfd048c57d0120b4#f5547e937717c8a3ba5286f2cfd048c57d0120b4"
+source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=2ff0f5f66fb3dde709b618d72ab1ab5ba243e496#2ff0f5f66fb3dde709b618d72ab1ab5ba243e496"
 dependencies = [
  "neha-catalog",
  "serde",
@@ -2225,7 +2226,7 @@ dependencies = [
 [[package]]
 name = "neha-protocol"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=f5547e937717c8a3ba5286f2cfd048c57d0120b4#f5547e937717c8a3ba5286f2cfd048c57d0120b4"
+source = "git+ssh://git@github.com/Lukeabreu/neha-core.git?rev=2ff0f5f66fb3dde709b618d72ab1ab5ba243e496#2ff0f5f66fb3dde709b618d72ab1ab5ba243e496"
 dependencies = [
  "lz4_flex",
  "neha-capture",

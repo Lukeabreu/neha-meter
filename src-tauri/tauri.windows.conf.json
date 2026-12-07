@@ -3,7 +3,9 @@
   "bundle": {
     "resources": {
       "windivert/WinDivert.dll": "WinDivert.dll",
-      "windivert/WinDivert64.sys": "WinDivert64.sys"
+      "windivert/WinDivert64.sys": "WinDivert64.sys",
+      "presentmon/PresentMon-2.6.0-x64.exe": "PresentMon.exe",
+      "presentmon/LICENSE.txt": "PresentMon.LICENSE.txt"
     },
     "windows": {
       "nsis": {

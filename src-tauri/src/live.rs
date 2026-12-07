@@ -33,7 +33,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const GAME_MIN_FRAMES: u64 = 5;
 // Wire-order opcodes from the protocol registry. Almost any byte stream yields a few
 // "frames", so a flow only counts as game traffic once one of these shows up.
-const KNOWN_OPCODES: [[u8; 2]; 8] = [
+const KNOWN_OPCODES: [[u8; 2]; 11] = [
     [0x04, 0x38],
     [0x05, 0x38],
     [0x33, 0x36],
@@ -42,15 +42,21 @@ const KNOWN_OPCODES: [[u8; 2]; 8] = [
     [0x41, 0x36],
     [0x04, 0x8D],
     [0x00, 0x8D],
+    [0x03, 0x36],
+    [0x0B, 0x61],
+    [0x0C, 0x61],
 ];
 // The opcodes the decoder has a layout for. One of these producing no record means the
 // layout did not match, which is what decoder work needs to see.
-const DECODED_OPCODES: [[u8; 2]; 5] = [
+const DECODED_OPCODES: [[u8; 2]; 8] = [
     [0x04, 0x38],
     [0x05, 0x38],
     [0x33, 0x36],
     [0x44, 0x36],
     [0x45, 0x36],
+    [0x03, 0x36],
+    [0x0B, 0x61],
+    [0x0C, 0x61],
 ];
 // Second byte of every party opcode. The frame that tells another member left has not
 // been found yet, so the ones without a layout go to the log to be looked for.

@@ -119,6 +119,21 @@ jobs:
           echo "WINDIVERT_PATH=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
           cygpath -w "$dir" >> "$GITHUB_PATH"
 
+      # PresentMon measures the game's real frame rate when the user enables it.
+      - name: Fetch PresentMon
+        env:
+          PRESENTMON_VERSION: "2.6.0"
+          PRESENTMON_SHA256: b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af
+        run: |
+          archive="$(cygpath -u "$RUNNER_TEMP")/presentmon.exe"
+          curl -sSfL -o "$archive" "https://github.com/GameTechDev/PresentMon/releases/download/v${PRESENTMON_VERSION}/PresentMon-${PRESENTMON_VERSION}-x64.exe"
+          actual="$(sha256sum "$archive" | cut -d' ' -f1)"
+          if [ "$actual" != "$PRESENTMON_SHA256" ]; then
+            echo "::error::PresentMon checksum mismatch: $actual"
+            exit 1
+          fi
+          cp "$archive" src-tauri/presentmon/PresentMon-${PRESENTMON_VERSION}-x64.exe
+
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

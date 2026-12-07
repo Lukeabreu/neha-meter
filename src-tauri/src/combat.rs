@@ -116,6 +116,14 @@ pub enum FeedMessage {
     },
     /// A cast of the local player ended, or an enemy's was interrupted.
     CastEnd(CastEnd),
+    Latency {
+        timestamp_ms: u64,
+        ping_ms: u64,
+    },
+    Energy {
+        timestamp_ms: u64,
+        energy: u32,
+    },
 }
 
 impl FeedMessage {
@@ -133,7 +141,9 @@ impl FeedMessage {
             | Self::Stagger { timestamp_ms, .. }
             | Self::OutsideBuff { timestamp_ms, .. }
             | Self::EffectEnd { timestamp_ms, .. }
-            | Self::Heal { timestamp_ms, .. } => Some(*timestamp_ms),
+            | Self::Heal { timestamp_ms, .. }
+            | Self::Latency { timestamp_ms, .. }
+            | Self::Energy { timestamp_ms, .. } => Some(*timestamp_ms),
             Self::Taken(taken) => Some(taken.timestamp_ms),
             Self::Absorbed(absorbed) => Some(absorbed.timestamp_ms),
             Self::Effect(effect) => Some(effect.timestamp_ms),
@@ -398,6 +408,28 @@ impl CombatFeed {
                 CombatRecord::CastEnd(end) => {
                     if let Some(cast) = self.cast_end(timestamp_ms, &end) {
                         self.emit(&mut hits, FeedMessage::CastEnd(cast));
+                    }
+                }
+                CombatRecord::Latency(latency) => {
+                    if let Some(ping_ms) = latency_ms(timestamp_ms, latency.client_ms) {
+                        self.emit(
+                            &mut hits,
+                            FeedMessage::Latency {
+                                timestamp_ms,
+                                ping_ms,
+                            },
+                        );
+                    }
+                }
+                CombatRecord::ResourceStatus(status) => {
+                    if let Some(energy) = status.energy {
+                        self.emit(
+                            &mut hits,
+                            FeedMessage::Energy {
+                                timestamp_ms,
+                                energy: energy.base.saturating_add(energy.bonus),
+                            },
+                        );
                     }
                 }
                 CombatRecord::EffectTrigger(_) => {}
@@ -1308,6 +1340,38 @@ impl CombatFeed {
     }
 }
 
+const DOTNET_UNIX_EPOCH_MS: i64 = 62_135_596_800_000;
+const UNREAL_CLOCK_OFFSET_MS: f64 = 16_777_216_000.0;
+
+fn latency_ms(arrived_at_ms: u64, client_ms: i64) -> Option<u64> {
+    let elapsed = if client_ms < DOTNET_UNIX_EPOCH_MS {
+        global_clock_ms()? + UNREAL_CLOCK_OFFSET_MS - client_ms as f64
+    } else {
+        arrived_at_ms as f64 - (client_ms - DOTNET_UNIX_EPOCH_MS) as f64
+    };
+    (elapsed.is_finite() && (0.0..=2_000.0).contains(&elapsed)).then(|| elapsed.round() as u64)
+}
+
+#[cfg(windows)]
+fn global_clock_ms() -> Option<f64> {
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+
+    let mut frequency = 0;
+    let mut counter = 0;
+    // Both calls only write to valid pointers and do not retain them.
+    let valid = unsafe {
+        QueryPerformanceFrequency(&mut frequency) != 0 && QueryPerformanceCounter(&mut counter) != 0
+    };
+    (valid && frequency > 0).then_some(counter as f64 * 1_000.0 / frequency as f64)
+}
+
+#[cfg(not(windows))]
+fn global_clock_ms() -> Option<f64> {
+    None
+}
+
 fn local_actor(record: &CombatRecord) -> Option<u32> {
     match record {
         CombatRecord::LocalActor(actor_id) => Some(*actor_id),
@@ -1589,6 +1653,15 @@ mod tests {
         let (sink, messages) = mpsc::channel();
         let feed = CombatFeed::new(sink, Arc::new(AtomicBool::new(show_others)));
         (feed, Received(messages))
+    }
+
+    #[test]
+    fn utc_clock_sync_becomes_ping_and_impossible_values_are_dropped() {
+        let client_ms: u64 = 1_796_512_618_700;
+        let dotnet_ms = DOTNET_UNIX_EPOCH_MS + client_ms as i64;
+        assert_eq!(latency_ms(client_ms + 24, dotnet_ms), Some(24));
+        assert_eq!(latency_ms(client_ms - 1, dotnet_ms), None);
+        assert_eq!(latency_ms(client_ms + 2_001, dotnet_ms), None);
     }
 
     #[test]
