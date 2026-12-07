@@ -6,11 +6,14 @@
 //! starts the meter over and ends the encounter by its own clock. A hit the target avoided
 //! and a heal are counted by the encounter under way and open or extend none.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use neha_catalog::BossRage;
 use neha_core::{
-    CombatEvent, EncounterOrigin, EncounterSnapshot, Meter, Player, enrage_countdown,
+    CombatEvent, EncounterOrigin, EncounterSnapshot, Meter, Player, TargetKind, enrage_countdown,
     time_to_kill_ms,
 };
 use serde::Serialize;
@@ -121,7 +124,7 @@ pub struct Timing {
     pub quiet: Duration,
     /// With a boss alive, this long without a hit means the party gave up or wiped.
     pub wipe: Duration,
-    /// How long a kill stays up before hits on common targets may replace it.
+    /// How long hits on common targets are held after a kill or a dummy run.
     pub result_hold: Duration,
 }
 
@@ -141,7 +144,7 @@ pub enum Observed {
     Running,
     /// The hit opened an encounter and what the meter showed before was cleared.
     Fresh,
-    /// The hit landed on a common target while a kill or a dummy run is still on screen.
+    /// The hit landed on a common target during the hold after a kill or a dummy run.
     Held,
     /// Kept off the meter: by a dummy run, or avoided by its target with no encounter
     /// under way to count it in.
@@ -166,6 +169,7 @@ pub struct Encounter {
     rage: Option<BossRage>,
     cleared_at_ms: Option<u64>,
     run_ended_at_ms: Option<u64>,
+    held_common_hits_at_ms: Option<u64>,
     runs: Runs,
     healing: u64,
     deaths: HashMap<u64, u32>,
@@ -175,6 +179,7 @@ pub struct Encounter {
     rdps: Rdps,
     // These outlive an encounter.
     dead: HashMap<u64, u64>,
+    dead_bosses: HashSet<u64>,
     combat_power: HashMap<u64, u64>,
     map: Option<MapView>,
 }
@@ -197,6 +202,7 @@ impl Encounter {
             rage: None,
             cleared_at_ms: None,
             run_ended_at_ms: None,
+            held_common_hits_at_ms: None,
             runs: runs_of(origin, dummy::Timing::default()),
             healing: 0,
             deaths: HashMap::new(),
@@ -205,6 +211,7 @@ impl Encounter {
             ledger: Ledger::default(),
             rdps: Rdps::default(),
             dead: HashMap::new(),
+            dead_bosses: HashSet::new(),
             combat_power: HashMap::new(),
             map: None,
         }
@@ -247,6 +254,18 @@ impl Encounter {
     /// Notes a hit as `observe` does, after the dummy runs had their say on it. `counted`
     /// when the meter is about to count it.
     pub fn observe_hit(&mut self, hit: &Hit, counted: bool) -> Observed {
+        match hit.boss.as_ref() {
+            Some(boss) if boss.hp > 0 => {
+                self.dead_bosses.remove(&boss.id);
+            }
+            Some(boss) if self.dead_bosses.contains(&boss.id) => return Observed::LeftOut,
+            _ => {}
+        }
+        if hit.event.as_ref().is_some_and(|event| {
+            event.target_kind == TargetKind::Boss && self.dead_bosses.contains(&event.target_id)
+        }) {
+            return Observed::LeftOut;
+        }
         let dummy = hit.boss.as_ref().filter(|boss| boss.dummy);
         let avoided = hit.avoided();
         let blow = Blow {
@@ -357,6 +376,12 @@ impl Encounter {
     /// ends it, a kill when the boss is dead and a try when it is alive (it reset).
     pub fn combat(&mut self, boss: &Boss, in_combat: bool, timestamp_ms: u64) -> Option<Observed> {
         if in_combat {
+            if boss.hp == 0 && self.dead_bosses.contains(&boss.id) {
+                return None;
+            }
+            if boss.hp > 0 {
+                self.dead_bosses.remove(&boss.id);
+            }
             return Some(self.engage(timestamp_ms, Some(boss), "its combat flag"));
         }
         if self.ended
@@ -377,7 +402,7 @@ impl Encounter {
     }
 
     fn engage(&mut self, timestamp_ms: u64, boss: Option<&Boss>, signal: &str) -> Observed {
-        if boss.is_none() && self.holds_result(timestamp_ms) {
+        if boss.is_none() && self.holds_common_hits(timestamp_ms) {
             return Observed::Held;
         }
         let window = self.idle_window();
@@ -706,6 +731,7 @@ impl Encounter {
         if hp > 0 || boss.dummy {
             return true;
         }
+        self.dead_bosses.insert(id);
         let snapshot = self.meter.snapshot(0);
         log::info!(
             "encounter: boss killed: {} actor={} damage={} duration_ms={} players={} deaths={} stagger_unattributed={} healing={}",
@@ -729,20 +755,28 @@ impl Encounter {
     }
 
     /// The boss left the world. Dead, it is a kill the health frames did not report; alive,
-    /// it reset or went out of sight, and the fight ends as a try. Returns false when the
-    /// boss is not this fight's.
+    /// it reset or went out of sight, and the fight ends as a try. A kill is cleared once
+    /// its boss leaves. Returns false when the boss is not this fight's.
     pub fn despawn(&mut self, id: u64, died: bool, timestamp_ms: u64) -> bool {
-        if self.ended {
-            return false;
+        if died {
+            self.dead_bosses.insert(id);
         }
-        let Some(boss) = self
+        let current = self
             .boss
             .as_ref()
-            .filter(|boss| boss.id == id && !boss.dummy)
-        else {
+            .is_some_and(|boss| boss.id == id && !boss.dummy);
+        if self.ended {
+            let clear = current && died && self.cleared();
+            if clear {
+                self.reset_after_kill();
+            }
+            return clear;
+        }
+        if !current {
             return false;
-        };
+        }
         if died {
+            let boss = self.boss.as_ref().unwrap();
             log::info!(
                 "encounter: boss despawned dead at hp={}/{}: {} actor={}",
                 boss.hp,
@@ -750,10 +784,20 @@ impl Encounter {
                 boss.name,
                 boss.id
             );
-            return self.health(id, 0, timestamp_ms);
+            let changed = self.health(id, 0, timestamp_ms);
+            if self.ended && self.cleared() {
+                self.reset_after_kill();
+            }
+            return changed;
         }
         self.close_try("the boss left the world alive");
         true
+    }
+
+    fn reset_after_kill(&mut self) {
+        let cleared_at_ms = self.cleared_at_ms;
+        self.reset();
+        self.held_common_hits_at_ms = cleared_at_ms;
     }
 
     /// Closes the running encounter after a quiet spell. Returns false when nothing the
@@ -777,6 +821,7 @@ impl Encounter {
         self.rage = None;
         self.cleared_at_ms = None;
         self.run_ended_at_ms = None;
+        self.held_common_hits_at_ms = None;
         self.healing = 0;
         self.deaths.clear();
         self.stagger.clear();
@@ -906,9 +951,12 @@ impl Encounter {
         self.boss.take().is_some()
     }
 
-    fn holds_result(&self, timestamp_ms: u64) -> bool {
-        let shown_since = self.cleared_at_ms.or(self.run_ended_at_ms);
-        shown_since.is_some_and(|since| {
+    fn holds_common_hits(&self, timestamp_ms: u64) -> bool {
+        let held_since = self
+            .cleared_at_ms
+            .or(self.run_ended_at_ms)
+            .or(self.held_common_hits_at_ms);
+        held_since.is_some_and(|since| {
             u128::from(timestamp_ms.saturating_sub(since)) < self.timing.result_hold.as_millis()
         })
     }
@@ -1185,20 +1233,60 @@ mod tests {
         let mut encounter = Encounter::new(EncounterOrigin::Live);
         feed_boss(&mut encounter, 1_000, 100, AULDOR);
         encounter.health(AULDOR, 40, 4_000);
+        let (on_end, saved) = std::sync::mpsc::channel();
+        encounter.on_end(Box::new(move |encounter| {
+            on_end
+                .send((encounter.cleared(), encounter.boss().map(|boss| boss.hp)))
+                .unwrap();
+        }));
 
         assert!(!encounter.despawn(RAUR, true, 4_500));
         assert!(encounter.despawn(AULDOR, true, 5_000));
-        assert!(encounter.ended());
-        assert!(encounter.cleared());
-        assert_eq!(encounter.boss().map(|boss| boss.hp), Some(0));
+        assert_eq!(saved.recv().unwrap(), (true, Some(0)));
+        assert!(!encounter.ended() && !encounter.cleared());
+        assert_eq!(encounter.boss(), None);
     }
 
     #[test]
-    fn despawn_after_the_killing_health_changes_nothing() {
+    fn despawn_after_the_killing_health_clears_the_saved_kill() {
         let mut encounter = killed(5_000);
 
-        assert!(!encounter.despawn(AULDOR, true, 5_100));
-        assert!(encounter.cleared());
+        assert!(encounter.despawn(AULDOR, true, 5_100));
+        assert!(!encounter.ended() && !encounter.cleared());
+        assert_eq!(encounter.boss(), None);
+        assert_eq!(feed(&mut encounter, 5_200, 7), Observed::Held);
+    }
+
+    #[test]
+    fn living_boss_can_reuse_a_dead_boss_actor_id() {
+        let mut encounter = killed(5_000);
+        assert!(encounter.despawn(AULDOR, true, 5_100));
+        assert_eq!(encounter.combat(&auldor_at(0), true, 5_200), None);
+
+        let late_hit = |timestamp_ms| Hit {
+            timestamp_ms,
+            boss: None,
+            own: true,
+            event: Some(CombatEvent {
+                target_id: AULDOR,
+                ..boss_hit(timestamp_ms, 50)
+            }),
+            boosts: Vec::new(),
+        };
+        assert_eq!(
+            encounter.observe_hit(&late_hit(5_300), true),
+            Observed::LeftOut
+        );
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 0);
+
+        assert_eq!(
+            encounter.combat(&auldor_at(1_000), true, 6_000),
+            Some(Observed::Running)
+        );
+        assert_eq!(
+            encounter.observe_hit(&late_hit(6_100), true),
+            Observed::Running
+        );
     }
 
     #[test]

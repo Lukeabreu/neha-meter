@@ -1783,7 +1783,7 @@ mod tests {
     }
 
     #[test]
-    fn boss_that_despawns_dead_closes_the_fight_as_a_clear() {
+    fn boss_that_despawns_dead_clears_the_meter() {
         let state = state(EncounterOrigin::Replay, NEVER);
         let updates = burst(
             &state,
@@ -1798,8 +1798,9 @@ mod tests {
         );
 
         let last = updates.last().unwrap();
-        assert!(last.ended && last.cleared);
-        assert_eq!(last.boss.as_ref().map(|boss| boss.hp), Some(0));
+        assert_eq!(last.snapshot.status, MeterStatus::Idle);
+        assert!(!last.ended && !last.cleared);
+        assert_eq!(last.boss, None);
     }
 
     #[test]
@@ -2830,8 +2831,7 @@ mod tests {
         let (state, store, keeper) = saving(state(EncounterOrigin::Live, NEVER), &scratch, false);
         let updates = burst(&state, kill(1_000));
 
-        let last = updates.last().unwrap();
-        assert!(last.ended && last.cleared);
+        assert_eq!(updates.last().unwrap().snapshot.status, MeterStatus::Idle);
         assert_eq!(
             serde_json::to_value(rows(&store, &keeper)).unwrap(),
             serde_json::json!([{
@@ -2852,8 +2852,89 @@ mod tests {
             }])
         );
         let loaded = store.load(1).unwrap();
-        assert_eq!(loaded.snapshot.get(), serde_json::to_string(last).unwrap());
+        let snapshot: serde_json::Value = serde_json::from_str(loaded.snapshot.get()).unwrap();
+        assert_eq!(snapshot["total_damage"], 1_000);
+        assert_eq!(snapshot["duration_ms"], 4_000);
         assert!(loaded.cleared && loaded.boss_hp_pct.is_none());
+    }
+
+    #[test]
+    fn live_meter_clears_after_saving_a_kill_and_the_next_pull_starts_empty() {
+        let scratch = Scratch::new("kill-reset");
+        let (state, store, keeper) = saving(state(EncounterOrigin::Live, NEVER), &scratch, false);
+        let mut dead = boss(AULDOR);
+        dead.hp = 0;
+        let late_hit = |timestamp_ms| {
+            // The decoder no longer names a dead boss on hits against it.
+            combat::FeedMessage::Hits(vec![landed(timestamp_ms, |event| {
+                event.target_id = AULDOR;
+                event.over_time = true;
+            })])
+        };
+        let updates = burst(
+            &state,
+            vec![
+                boss_hit(1_000, 400, AULDOR),
+                boss_hit(5_000, 600, AULDOR),
+                boss_health(5_000, 0),
+                late_hit(5_100),
+                combat::FeedMessage::BossCombat {
+                    timestamp_ms: 5_200,
+                    boss: dead.clone(),
+                    in_combat: false,
+                },
+                combat::FeedMessage::BossDespawn {
+                    timestamp_ms: 6_000,
+                    id: AULDOR,
+                    died: true,
+                },
+            ],
+        );
+
+        let saved = rows(&store, &keeper);
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].cleared);
+        let snapshot: serde_json::Value =
+            serde_json::from_str(store.load(1).unwrap().snapshot.get()).unwrap();
+        assert_eq!(snapshot["total_damage"], 1_000);
+        assert_eq!(snapshot["duration_ms"], 4_000);
+        let empty = updates.last().unwrap();
+        assert_eq!(
+            empty.snapshot.status,
+            MeterStatus::Idle,
+            "overlay after kill"
+        );
+        assert_eq!(empty.snapshot.duration_ms, 0);
+        assert!(empty.snapshot.players.is_empty() && empty.boss.is_none());
+
+        let next = AULDOR + 1;
+        let updates = burst(
+            &state,
+            vec![
+                combat::FeedMessage::BossCombat {
+                    timestamp_ms: 7_000,
+                    boss: dead,
+                    in_combat: true,
+                },
+                late_hit(7_100),
+                combat::FeedMessage::BossCombat {
+                    timestamp_ms: 8_000,
+                    boss: boss(next),
+                    in_combat: true,
+                },
+                late_hit(8_100),
+            ],
+        );
+        let opening = &updates[0];
+        assert_eq!(opening.boss.as_ref().map(|boss| boss.id), Some(next));
+        assert_eq!(opening.snapshot.duration_ms, 0);
+        assert!(opening.snapshot.players.is_empty());
+        assert!(
+            updates
+                .iter()
+                .all(|update| update.snapshot.players.is_empty())
+        );
+        assert_eq!(rows(&store, &keeper).len(), 1);
     }
 
     #[test]
@@ -2953,7 +3034,7 @@ mod tests {
             let scratch = Scratch::new(&format!("{origin:?}"));
             let (state, store, keeper) = saving(state(origin, NEVER), &scratch, false);
             burst(&state, kill(1_000));
-            assert!(state.encounter.lock().unwrap().cleared());
+            assert!(!state.encounter.lock().unwrap().cleared());
             assert!(save_now(&state).is_none(), "nor by hand");
             assert!(rows(&store, &keeper).is_empty(), "{origin:?}");
         }
@@ -3005,7 +3086,7 @@ mod tests {
 
         // A kill the meter kept on its own is not kept a second time.
         burst(&state, kill(50_000));
-        assert!(save_now(&state).is_some());
+        assert!(save_now(&state).is_none());
         let saved = rows(&store, &keeper);
         assert_eq!(saved.len(), 2, "{saved:?}");
         assert!(saved[0].cleared);
