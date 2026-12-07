@@ -1,5 +1,7 @@
+#[cfg(not(windows))]
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(windows))]
 use crate::PlayerStatus;
 
 #[cfg(windows)]
@@ -17,7 +19,7 @@ mod windows {
         time::{Duration, Instant},
     };
 
-    use super::PlayerStatus;
+    use crate::PlayerStatus;
 
     const PROCESS: &str = "Aion2.exe";
     const NO_WINDOW: u32 = 0x0800_0000;
