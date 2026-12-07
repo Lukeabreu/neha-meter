@@ -281,7 +281,17 @@ mod windows {
                 ));
             }
             reader.accept("Other.exe,42,0xCAFE,2.0,16.666667");
-            assert_eq!(reader.fps(), Some(30));
+            assert_eq!(reader.fps(), Some(60));
+
+            let mut thirty = CsvFrames::default();
+            thirty.accept("Application,ProcessID,SwapChainAddress,TimeInSeconds,msBetweenPresents");
+            for index in 0..30 {
+                thirty.accept(&format!(
+                    "Aion2.exe,42,0xCAFE,{:.6},33.333333",
+                    index as f64 / 30.0
+                ));
+            }
+            assert_eq!(thirty.fps(), Some(30));
         }
 
         #[test]
