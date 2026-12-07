@@ -6,12 +6,10 @@
     resetRequest,
     saveRequest,
     setClickthrough,
-    toggleMeterPause,
-    type NehaStatus
+    toggleMeterPause
   } from "#lib/api.ts";
   import LiveShareButton from "#lib/components/LiveShareButton.svelte";
   import { nehaFeatures } from "#lib/neha/features.ts";
-  import { fpsTone, pingTone, type StatusTone } from "#lib/neha/status.ts";
   import QuickTooltip from "#lib/components/QuickTooltip.svelte";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import {
@@ -41,17 +39,11 @@
 
   let {
     enc,
-    status,
     screenshotDiv,
     copyList
-  }: { enc: EncounterState; status: NehaStatus; screenshotDiv?: HTMLElement; copyList?: () => void } = $props();
+  }: { enc: EncounterState; screenshotDiv?: HTMLElement; copyList?: () => void } = $props();
 
   const appWindow = getCurrentWebviewWindow();
-  const toneClass: Record<StatusTone, string> = {
-    good: "text-lime-300",
-    fair: "text-amber-300",
-    bad: "text-red-300"
-  };
 
   const {
     elements: { menu, item, trigger, arrow },
@@ -116,19 +108,6 @@
       </div>
     </QuickTooltip>
   </div>
-{/snippet}
-
-{#snippet statusMetric(label: string, value: number, unit: string, tone: StatusTone, testid: string)}
-  <span
-    class="meter-status-pill {toneClass[tone]}"
-    title="{label}: {value} {unit} ({tone})"
-    aria-label="{label}: {value} {unit}"
-    data-tone={tone}
-    data-testid={testid}
-  >
-    <span class="meter-status-label">{label}</span>
-    <span class="meter-status-value">{value}<span class="meter-status-unit">{unit}</span></span>
-  </span>
 {/snippet}
 
 <div
@@ -197,14 +176,6 @@
     {#if !screenshot.state}
       <!-- menu icons depending on how big window is -->
       <div class="flex shrink-0 items-center gap-0.5 text-neutral-300">
-        <div class="meter-header-status" aria-label="Live status">
-          {#if settings.app.meter.showPing && status.ping_ms !== null}
-            {@render statusMetric("PING", status.ping_ms, "ms", pingTone(status.ping_ms), "meter-ping")}
-          {/if}
-          {#if settings.app.meter.showFps && status.fps !== null}
-            {@render statusMetric("FPS", status.fps, "", fpsTone(status.fps), "meter-fps")}
-          {/if}
-        </div>
         {#if minWidth.current}
           <button class="meter-icon-button group" onclick={() => openMostRecentEncounter()} aria-label="Open Recent Log">
             <QuickTooltip tooltip="Open Recent Log">

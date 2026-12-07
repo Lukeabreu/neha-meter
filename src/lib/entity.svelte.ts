@@ -80,6 +80,9 @@ export class EntityState {
   });
 
   dps = $derived.by(() => {
+    if (this.encounter.live && settings.app.general.bossOnlyDamage && this.encounter.encounter?.currentBoss) {
+      return this.entity.damageStats.dps;
+    }
     if (this.encounter.live) {
       return Math.round(this.entity.damageStats.damageDealt / (this.encounter.duration / 1000));
     } else {

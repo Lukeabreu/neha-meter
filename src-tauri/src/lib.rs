@@ -65,6 +65,7 @@ const FIGHTS_FILE: &str = "fights.db";
 struct PlayerStatus {
     ping_ms: Option<u64>,
     energy: Option<u32>,
+    energy_bonus: Option<u32>,
     fps: Option<u64>,
 }
 
@@ -120,6 +121,7 @@ impl AppState {
             &self.local_player,
             &self.status,
             self.capture.as_ref(),
+            self.boss_only_damage.load(Ordering::Relaxed),
         )
     }
 
@@ -143,8 +145,15 @@ impl AppState {
             encounter.on_end(Box::new(move |encounter| {
                 // Without a boss only a save by hand keeps the fight.
                 if encounter.boss().is_some() {
-                    let update = meter_update(encounter, &local_player, &status, capture.as_ref());
-                    offered.offer(update, false, boss_only_damage.load(Ordering::Relaxed));
+                    let boss_only = boss_only_damage.load(Ordering::Relaxed);
+                    let update = meter_update(
+                        encounter,
+                        &local_player,
+                        &status,
+                        capture.as_ref(),
+                        boss_only,
+                    );
+                    offered.offer(update, false, boss_only);
                 }
             }));
         }
@@ -157,6 +166,7 @@ fn meter_update(
     local_player: &Mutex<Option<String>>,
     status: &Mutex<PlayerStatus>,
     capture: Option<&live::CaptureHealth>,
+    boss_only_damage: bool,
 ) -> MeterUpdate {
     let now_ms = now_ms();
     let status = status
@@ -166,12 +176,13 @@ fn meter_update(
     let (time_to_kill_ms, enrage) = encounter.outlook(&snapshot, now_ms);
     let capture = capture.map(|capture| capture.totals().state(encounter.started_at_ms(&snapshot)));
     MeterUpdate {
-        snapshot: EncounterView::new(snapshot, encounter),
+        snapshot: EncounterView::new(snapshot, encounter, boss_only_damage),
         local_player: local_player
             .lock()
             .map_or(None, |local_player| local_player.clone()),
         ping_ms: status.ping_ms,
         energy: status.energy,
+        energy_bonus: status.energy_bonus,
         fps: status.fps,
         ended: encounter.ended(),
         boss: encounter.boss().cloned(),
@@ -249,7 +260,30 @@ struct EncounterView {
 }
 
 impl EncounterView {
-    fn new(snapshot: EncounterSnapshot, encounter: &Encounter) -> Self {
+    fn new(mut snapshot: EncounterSnapshot, encounter: &Encounter, boss_only_damage: bool) -> Self {
+        if boss_only_damage && encounter.boss().is_some() {
+            let seconds = encounter.boss_activity_ms(&snapshot, None).max(1_000) as f64 / 1_000.0;
+            snapshot.total_dps = snapshot.total_boss_damage as f64 / seconds;
+            let activity: std::collections::HashMap<u64, u64> = snapshot
+                .players
+                .iter()
+                .map(|player| {
+                    (
+                        player.player.id,
+                        encounter.boss_activity_ms(&snapshot, Some(player.player.id)),
+                    )
+                })
+                .collect();
+            for player in &mut snapshot.players {
+                let seconds = activity
+                    .get(&player.player.id)
+                    .copied()
+                    .unwrap_or_default()
+                    .max(1_000) as f64
+                    / 1_000.0;
+                player.dps = player.boss_damage as f64 / seconds;
+            }
+        }
         let started_at_ms = snapshot.started_at_ms;
         let ledger::LedgerView {
             players: mut ledgers,
@@ -324,6 +358,7 @@ struct MeterUpdate {
     local_player: Option<String>,
     ping_ms: Option<u64>,
     energy: Option<u32>,
+    energy_bonus: Option<u32>,
     fps: Option<u64>,
     ended: bool,
     boss: Option<Boss>,
@@ -1377,11 +1412,16 @@ fn apply_message(
                 seen.changed = true;
             }
         }
-        combat::FeedMessage::Energy { energy, .. } => {
+        combat::FeedMessage::Energy {
+            energy,
+            energy_bonus,
+            ..
+        } => {
             if let Ok(mut status) = state.status.lock()
-                && status.energy != Some(energy)
+                && (status.energy != Some(energy) || status.energy_bonus != Some(energy_bonus))
             {
                 status.energy = Some(energy);
+                status.energy_bonus = Some(energy_bonus);
                 seen.changed = true;
             }
         }
@@ -1610,6 +1650,7 @@ mod tests {
         let [skill, ..] = demo_skills();
         CombatEvent {
             damage,
+            target_kind: TargetKind::Normal,
             ..demo_damage(timestamp_ms, player, skill, 1)
         }
     }
@@ -1630,7 +1671,11 @@ mod tests {
             timestamp_ms,
             boss: Some(boss(id)),
             own: true,
-            event: Some(event(timestamp_ms, damage)),
+            event: Some(CombatEvent {
+                target_id: id,
+                target_kind: TargetKind::Boss,
+                ..event(timestamp_ms, damage)
+            }),
         }])
     }
 
@@ -1844,7 +1889,7 @@ mod tests {
     }
 
     #[test]
-    fn boss_that_despawns_dead_clears_the_meter() {
+    fn boss_that_despawns_dead_keeps_its_result_on_the_meter() {
         let state = state(EncounterOrigin::Replay, NEVER);
         let updates = burst(
             &state,
@@ -1859,9 +1904,34 @@ mod tests {
         );
 
         let last = updates.last().unwrap();
-        assert_eq!(last.snapshot.status, MeterStatus::Idle);
-        assert!(!last.ended && !last.cleared);
-        assert_eq!(last.boss, None);
+        assert_eq!(last.snapshot.status, MeterStatus::Active);
+        assert_eq!(last.snapshot.total_damage, 100);
+        assert!(last.ended && last.cleared);
+        assert_eq!(last.boss.as_ref().map(|boss| boss.hp), Some(0));
+    }
+
+    #[test]
+    fn boss_only_dps_excludes_add_damage_and_add_only_activity() {
+        let state = state(EncounterOrigin::Replay, NEVER);
+        let updates = burst(
+            &state,
+            vec![
+                boss_hit(1_000, 100, AULDOR),
+                hit(2_000, 900),
+                boss_hit(5_000, 100, AULDOR),
+            ],
+        );
+
+        let last = updates.last().unwrap();
+        assert_eq!(last.boss.as_ref().map(|boss| boss.id), Some(AULDOR));
+        assert_eq!(last.snapshot.started_at_ms, Some(1_000));
+        assert_eq!(last.snapshot.duration_ms, 4_000);
+        assert_eq!(last.snapshot.total_damage, 1_100);
+        assert_eq!(last.snapshot.total_boss_damage, 200);
+        assert_eq!(last.snapshot.total_dps, 200.0);
+        let player = &last.snapshot.players[0].stats;
+        assert_eq!((player.damage, player.boss_damage), (1_100, 200));
+        assert_eq!(player.dps, 200.0);
     }
 
     #[test]
@@ -2893,7 +2963,7 @@ mod tests {
         let (state, store, keeper) = saving(state(EncounterOrigin::Live, NEVER), &scratch, false);
         let updates = burst(&state, kill(1_000));
 
-        assert_eq!(updates.last().unwrap().snapshot.status, MeterStatus::Idle);
+        assert_eq!(updates.last().unwrap().snapshot.status, MeterStatus::Active);
         assert_eq!(
             serde_json::to_value(rows(&store, &keeper)).unwrap(),
             serde_json::json!([{
@@ -2921,7 +2991,7 @@ mod tests {
     }
 
     #[test]
-    fn live_meter_clears_after_saving_a_kill_and_the_next_pull_starts_empty() {
+    fn live_meter_retains_a_saved_kill_until_the_next_pull_starts_empty() {
         let scratch = Scratch::new("kill-reset");
         let (state, store, keeper) = saving(state(EncounterOrigin::Live, NEVER), &scratch, false);
         let mut dead = boss(AULDOR);
@@ -2960,14 +3030,16 @@ mod tests {
             serde_json::from_str(store.load(1).unwrap().snapshot.get()).unwrap();
         assert_eq!(snapshot["total_damage"], 1_000);
         assert_eq!(snapshot["duration_ms"], 4_000);
-        let empty = updates.last().unwrap();
+        let retained = updates.last().unwrap();
         assert_eq!(
-            empty.snapshot.status,
-            MeterStatus::Idle,
+            retained.snapshot.status,
+            MeterStatus::Active,
             "overlay after kill"
         );
-        assert_eq!(empty.snapshot.duration_ms, 0);
-        assert!(empty.snapshot.players.is_empty() && empty.boss.is_none());
+        assert_eq!(retained.snapshot.total_damage, 1_000);
+        assert_eq!(retained.snapshot.duration_ms, 4_000);
+        assert!(retained.ended && retained.cleared);
+        assert_eq!(retained.boss.as_ref().map(|boss| boss.hp), Some(0));
 
         let next = AULDOR + 1;
         let updates = burst(
@@ -2984,7 +3056,6 @@ mod tests {
                     boss: boss(next),
                     in_combat: true,
                 },
-                late_hit(8_100),
             ],
         );
         let opening = &updates[0];
@@ -2994,7 +3065,16 @@ mod tests {
         assert!(
             updates
                 .iter()
-                .all(|update| update.snapshot.players.is_empty())
+                .all(|update| update.snapshot.total_dps == 0.0)
+        );
+        assert!(
+            updates
+                .last()
+                .unwrap()
+                .snapshot
+                .players
+                .iter()
+                .all(|player| player.stats.dps == 0.0 && player.stats.boss_damage == 0)
         );
         assert_eq!(rows(&store, &keeper).len(), 1);
     }
@@ -3096,7 +3176,7 @@ mod tests {
             let scratch = Scratch::new(&format!("{origin:?}"));
             let (state, store, keeper) = saving(state(origin, NEVER), &scratch, false);
             burst(&state, kill(1_000));
-            assert!(!state.encounter.lock().unwrap().cleared());
+            assert!(state.encounter.lock().unwrap().cleared());
             assert!(save_now(&state).is_none(), "nor by hand");
             assert!(rows(&store, &keeper).is_empty(), "{origin:?}");
         }
@@ -3146,9 +3226,9 @@ mod tests {
         assert_eq!(saved.len(), 1, "{saved:?}");
         assert_eq!((saved[0].boss_name.as_str(), saved[0].cleared), ("", false));
 
-        // A kill the meter kept on its own is not kept a second time.
+        // A kill the meter kept on its own is not kept a second time, even if saved by hand.
         burst(&state, kill(50_000));
-        assert!(save_now(&state).is_none());
+        assert!(save_now(&state).is_some());
         let saved = rows(&store, &keeper);
         assert_eq!(saved.len(), 2, "{saved:?}");
         assert!(saved[0].cleared);
@@ -3365,6 +3445,7 @@ mod tests {
                 combat::FeedMessage::Energy {
                     timestamp_ms: 1_001,
                     energy: 750,
+                    energy_bonus: 250,
                 },
                 false,
                 &mut updates,
@@ -3372,7 +3453,8 @@ mod tests {
             assert!(energy.changed);
         }
         let update = state.update(&state.encounter.lock().unwrap());
-        assert_eq!((update.ping_ms, update.energy), (Some(24), Some(750)));
+        assert_eq!(update.ping_ms, Some(24));
+        assert_eq!((update.energy, update.energy_bonus), (Some(750), Some(250)));
         assert_eq!(update.snapshot.status, MeterStatus::Idle);
         assert!(update.snapshot.players.is_empty());
     }

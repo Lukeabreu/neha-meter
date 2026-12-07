@@ -77,10 +77,21 @@ export const qaLiveMock = `(() => {
   if (window.__TAURI_INTERNALS__) return;
   try {
     const settings = JSON.parse(localStorage.getItem("appSettings") || "{}");
-    settings.meter = { ...settings.meter, showPing: true, showFps: true };
+    settings.meter = {
+      ...settings.meter,
+      showPing: true,
+      showFps: true,
+      showEnergy: true,
+      showEvents: true,
+      eventCountdown: true,
+      eventSound: true,
+    };
     localStorage.setItem("appSettings", JSON.stringify(settings));
   } catch {
-    localStorage.setItem("appSettings", JSON.stringify({ meter: { showPing: true, showFps: true } }));
+    localStorage.setItem(
+      "appSettings",
+      JSON.stringify({ meter: { showPing: true, showFps: true, showEnergy: true, showEvents: true, eventCountdown: true, eventSound: true } }),
+    );
   }
   const callbacks = new Map();
   let next = 1;
@@ -102,11 +113,11 @@ export const qaLiveMock = `(() => {
   window.__NEHA_QA__ = {
     snapshot: ${JSON.stringify(snapshot)},
     clickthrough: false,
-    status: { ping_ms: 42, energy: 87, fps: 144 },
+    status: { ping_ms: 42, energy: 87, energy_bonus: 25, fps: 144 },
     statusPresets: {
-      good: { ping_ms: 42, energy: 87, fps: 144 },
-      fair: { ping_ms: 95, energy: 62, fps: 45 },
-      bad: { ping_ms: 160, energy: 24, fps: 24 },
+      good: { ping_ms: 42, energy: 87, energy_bonus: 25, fps: 144 },
+      fair: { ping_ms: 95, energy: 62, energy_bonus: 15, fps: 45 },
+      bad: { ping_ms: 160, energy: 24, energy_bonus: 5, fps: 24 },
     },
   };
   internals.invoke = async (command, args = {}) => {
@@ -114,7 +125,7 @@ export const qaLiveMock = `(() => {
       window.__NEHA_QA__.clickthrough = args.set;
       return null;
     }
-    if (command === "plugin:app|version") return "0.1.7-qa";
+    if (command === "plugin:app|version") return "0.1.8-qa";
     if (command === "get_status") return structuredClone(window.__NEHA_QA__.status);
     if (command === "get_snapshot") return structuredClone(window.__NEHA_QA__.snapshot);
     if (command === "reset_meter") return ${JSON.stringify(idleSnapshot)};

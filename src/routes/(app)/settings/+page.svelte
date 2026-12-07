@@ -22,6 +22,7 @@
   import CaptureDiagnostics from "./CaptureDiagnostics.svelte";
   import ClassColors from "./ClassColors.svelte";
   import DatabaseInfo from "./DatabaseInfo.svelte";
+  import EventSettings from "./EventSettings.svelte";
   import ScarecrowRuns from "./ScarecrowRuns.svelte";
   import Shortcuts from "./Shortcuts.svelte";
 
@@ -841,6 +842,7 @@
         {@render settingOption("meter", "showPing", "Show Ping", "Show the latest latency measured from the game's clock synchronization. Hidden until a valid measurement arrives.")}
         {@render settingOption("meter", "showFps", "Show FPS", "Measure Aion2.exe with PresentMon on Windows. The collector starts only while this option is on.")}
         {@render settingOption("meter", "showEnergy", "Show Energy", "Show the logged character's energy when the game reports its contents ticket.")}
+        <EventSettings />
         {@render settingOption("meter", "combatOnly", "Only Show During Combat", "Show the live and the mini meter only during a fight, hiding them 10 s after it ends.")}
         <label class="flex items-center gap-2">
           <select
