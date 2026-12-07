@@ -3,7 +3,7 @@
   import NehaTab from "#lib/components/NehaTab.svelte";
   import PlayerBreakdown from "#lib/components/PlayerBreakdown.svelte";
   import { addToast } from "#lib/components/Toaster.svelte";
-  import { onMeterTab } from "#lib/api.ts";
+  import { getStatus, onMeterTab, setFpsEnabled, type NehaStatus } from "#lib/api.ts";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { noGameConnectionText, noGameConnectionTitle } from "#lib/neha/capture.ts";
   import { copyListText, type CopyList } from "#lib/neha/copyText.ts";
@@ -25,6 +25,7 @@
   let meterState = $state(MeterState.PARTY);
   let tab = $state(MeterTab.DAMAGE);
   let playerName = $state("");
+  let status = $state<NehaStatus>({ ping_ms: null, energy: null, fps: null });
   let player = $derived.by(() => {
     if (playerName && enc.encounter) {
       return enc.encounter.entities[playerName];
@@ -37,13 +38,40 @@
     scrollToTop();
   }
 
+  $effect(() => {
+    void setFpsEnabled(settings.app.meter.showFps).catch((error) => console.warn("set_fps_enabled failed", error));
+  });
+
   onMount(() => {
+    let active = true;
+    let reading = false;
+    const update = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const latest = await getStatus();
+        if (active) status = latest;
+      } catch (error) {
+        console.warn("get_status failed", error);
+      } finally {
+        reading = false;
+      }
+    };
+    void update();
+    const interval = setInterval(() => {
+      if (settings.app.meter.showPing || settings.app.meter.showFps || settings.app.meter.showEnergy) {
+        void update();
+      }
+    }, 1000);
     const unlisten = onMeterTab((next) => {
       if (next !== MeterTab.DETAILS || settings.app.general.showDetails) {
         tab = next;
       }
     });
     return () => {
+      active = false;
+      clearInterval(interval);
+      void setFpsEnabled(false);
       unlisten.then((stop) => stop());
     };
   });
@@ -156,7 +184,7 @@
   onmouseleave={() => (hovering = false)}
 >
   {#if !hideChrome}
-    <LiveEncounterInfo {enc} {screenshotDiv} copyList={copyShownList} />
+    <LiveEncounterInfo {enc} {status} {screenshotDiv} copyList={copyShownList} />
   {/if}
   {#if showBoss && enc.encounter?.currentBoss}
     <LiveBossInfo
@@ -199,6 +227,6 @@
     {/if}
   </div>
   {#if !hideChrome}
-    <LiveFooter bind:tab />
+    <LiveFooter {status} bind:tab />
   {/if}
 </div>
