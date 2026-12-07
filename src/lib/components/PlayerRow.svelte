@@ -53,7 +53,7 @@
   let healOnly = $derived(isHealOnly(entity));
 
   let rank = $derived(enc.players.indexOf(entity) + 1);
-  let alpha = $derived(enc.live && !settings.app.meter.showClassColors ? 0 : 0.6);
+  let alpha = $derived(enc.live ? (settings.app.meter.showClassColors ? 1 : 0) : 0.6);
 </script>
 
 <td class="pl-1">
@@ -84,7 +84,10 @@
       {#if enc.live && settings.app.meter.rankNumbers && rank > 0}
         <span class="shrink-0 text-neutral-400">{rank}</span>
       {/if}
-      <div class="truncate">
+      <div
+        class="meter-row-name truncate"
+        style:color={enc.live ? `color-mix(in oklab, ${entityState.color} 74%, white)` : undefined}
+      >
         {#if [EntityType.DARK_GRENADE, EntityType.NPC_BONUS, EntityType.ATROPINE].includes(entity.entityType)}
           {entityState.name}
         {:else}
@@ -122,7 +125,7 @@
     {@const isEncounterSource = [EntityType.DARK_GRENADE, EntityType.NPC_BONUS, EntityType.ATROPINE].includes(
       entity.entityType
     )}
-    <td class="cursor-default px-1 text-center {isActiveSort ? 'bg-white/3' : ''}">
+    <td data-column={columnDef.headerText} class="cursor-default px-1 text-center {isActiveSort ? 'bg-white/3' : ''}">
       {#snippet tooltip()}
         {#if columnDef.valueTooltip}
           {@render columnDef.valueTooltip(entityState)}
@@ -141,9 +144,9 @@
 {/each}
 
 <td
-  class="absolute left-0 -z-10 h-7 px-2 py-1"
+  class="meter-row-bar absolute left-0 -z-10 h-7 px-2 py-1"
   style:height={enc.live ? rowHeight(settings.app.meter.barHeight) : undefined}
   class:shadow-md={shadow}
   class:hidden={healOnly}
-  style="background-color: rgb(from {entityState.color} r g b / {alpha}); width: {tweenedValue.current}%"
+  style="--row-color: {entityState.color}; --row-alpha: {alpha}; width: {tweenedValue.current}%"
 ></td>

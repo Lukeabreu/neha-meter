@@ -5,7 +5,7 @@
   import QuickTooltip from "#lib/components/QuickTooltip.svelte";
   import type { EncounterState } from "#lib/encounter.svelte.js";
   import { IconLock } from "#lib/icons.ts";
-  import { abbreviateNumberSplit, getBossHpBars } from "#lib/utils.ts";
+  import { getBossHpBars } from "#lib/utils.ts";
   import { broadcastLiveMessage } from "#lib/utils/live.svelte.js";
   import { onDestroy } from "svelte";
   import { linear } from "svelte/easing";
@@ -60,16 +60,6 @@
     bossHpBarColors[(bossCurrentBars - 1) % bossHpBarColors.length]
   ]);
 
-  let bossCurrentHp = $derived.by(() => {
-    if (boss.isDead || bossHp < 0) {
-      return abbreviateNumberSplit(0);
-    } else {
-      return abbreviateNumberSplit(bossHp);
-    }
-  });
-  let bossMaxHp = $derived(abbreviateNumberSplit(boss.maxHp));
-  let bossShieldHp = $derived(abbreviateNumberSplit(bossShield));
-
   const tweenBossHpBar = new Tween(100, {
     duration: 200,
     easing: linear
@@ -113,7 +103,7 @@
   });
 </script>
 
-<div class="bar-text relative isolate h-7 border-y select-none" data-meter-surface>
+<div class="meter-boss bar-text relative isolate h-[15px] shrink-0 border-b select-none" data-meter-surface>
   <!-- hp bar background -->
   {#if bossHp}
     {#if bossShield}
@@ -121,7 +111,7 @@
     {:else}
       <!-- current bar color -->
       <div
-        class="absolute -z-10 h-full"
+        class="meter-boss-fill absolute -z-10 h-full"
         style="background-color: rgb(from {bossBarColor[0]} r g b / {0.8}); width: {tweenBossHpBar.current}%;"
       ></div>
       {#if bossTotalBars > 1 && bossCurrentBars > 1}
@@ -143,27 +133,30 @@
   {/if}
 
   <!-- boss info -->
-  <div class="relative h-full px-2 tracking-tighter">
-    <div class="flex h-full items-center justify-center gap-1 pr-10 {stagger ? 'pl-14' : 'pl-10'}">
-      <div class="truncate">
-        {#if mapName}
-          <QuickTooltip tooltip="Map: {mapName}">{boss.name}</QuickTooltip>
-        {:else}
-          {boss.name}
+  <div class="relative h-full px-[7px] text-[10px] leading-[15px] tracking-tight">
+    <div class="flex h-full items-center justify-between gap-2">
+      <div class="flex min-w-0 items-baseline gap-1 {stagger ? 'pl-14' : ''}">
+        <div class="meter-boss-name min-w-0 truncate font-semibold">
+          {#if mapName}
+            <QuickTooltip tooltip="Map: {mapName}">{boss.name}</QuickTooltip>
+          {:else}
+            {boss.name}
+          {/if}
+        </div>
+        {#if place}
+          <div class="min-w-0 truncate text-neutral-300/70">{place}</div>
         {/if}
       </div>
-      {#if place}
-        <div class="min-w-0 shrink-[99] truncate text-xs text-neutral-300/80">{place}</div>
-      {/if}
-      <!-- name 0k/0k(+0k) (0x)-->
-      <div class="flex items-baseline">
-        {bossCurrentHp[0]}<span class="text-xs">{bossCurrentHp[1]}</span>/{bossMaxHp[0]}<span class="text-xs"
-          >{bossMaxHp[1]}</span
-        >
-        {#if bossShield > 0}
-          <span class="ml-0.5">(+{bossShieldHp[0]}<span class="text-xs">{bossShieldHp[1]}</span>)</span>
+      <div
+        class="flex shrink-0 items-baseline gap-1"
+        title="{bossHp.toLocaleString()} / {boss.maxHp.toLocaleString()} HP{bossShield > 0 ? ` + ${bossShield.toLocaleString()} shield` : ''}"
+      >
+        {#if boss.isDead || bossHp <= 0}
+          <span>Dead</span>
+        {:else}
+          <span>{bossCurrentPercentage.toFixed(1)}%</span>
+          {#if bossCurrentBars > 1}<span>{bossCurrentBars}x</span>{/if}
         {/if}
-        <span class="ml-1">({bossCurrentPercentage.toFixed(1)}<span class="text-xs">%</span>)</span>
       </div>
     </div>
   </div>
@@ -181,17 +174,6 @@
     </div>
     <div class="absolute inset-x-0 bottom-0 h-0.5">
       <div class="h-full {staggerBar[stagger.tone]}" style="width: {stagger.tone === 'broken' ? 100 : stagger.fraction * 100}%;"></div>
-    </div>
-  {/if}
-  {#if boss.isDead || bossHp <= 0}
-    <div class="absolute inset-y-0 right-0 pr-2 tracking-tight">
-      <div class="flex h-full items-center justify-center">Dead</div>
-    </div>
-  {:else if bossCurrentBars > 1}
-    <div class="absolute inset-y-0 right-0 pr-2 tracking-tight">
-      <div class="flex h-full items-center justify-center">
-        {bossCurrentBars}x
-      </div>
     </div>
   {/if}
 </div>

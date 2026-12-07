@@ -30,6 +30,7 @@
   {#if columnDef.show(enc)}
     {@const sort = sortable ? getSort(columnDef.headerText) : undefined}
     <th
+      data-column={columnDef.headerText}
       class="font-normal {columnDef.width ?? 'w-12'} {sort
         ? 'cursor-pointer underline underline-offset-2'
         : ''} {sort && enc.playerSort === sort ? 'bg-white/5' : ''}"

@@ -20,6 +20,7 @@
     IconMinus,
     IconPause,
     IconPlay,
+    IconPointer,
     IconRefresh,
     IconSave,
     IconSettings,
@@ -30,7 +31,7 @@
   import { misc, screenshot, settings } from "#lib/stores.svelte.js";
   import { EntityType } from "#lib/types.ts";
   import { EasedNumber } from "#lib/utils/eased.svelte.ts";
-  import { abbreviateNumber, takeScreenshot, timestampToMinutesAndSeconds } from "#lib/utils.ts";
+  import { abbreviateNumber, getClassIcon, takeScreenshot, timestampToMinutesAndSeconds } from "#lib/utils.ts";
   import { createDropdownMenu, melt } from "@melt-ui/svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { MediaQuery } from "svelte/reactivity";
@@ -75,8 +76,14 @@
   const showPace = new MediaQuery("min-width: 680px");
   const minHeight = new MediaQuery("min-height: 200px");
   const reduceMotion = new MediaQuery("(prefers-reduced-motion: reduce)");
+  let localEntity = $derived(enc.encounter?.entities[enc.localPlayer]);
 
-  async function lockMeter() {
+  function lockMeter() {
+    misc.locked = !misc.locked;
+    if (misc.locked) $open = false;
+  }
+
+  async function passClicksThrough() {
     await setClickthrough(true);
     misc.clickthrough = true;
     await emitClickthrough(true);
@@ -96,20 +103,29 @@
   </div>
 {/snippet}
 
-<div class="flex h-7 items-center border-b px-1 pr-2" data-meter-surface>
+<div class="meter-header flex h-9 shrink-0 items-center border-b px-1 pr-2" data-meter-surface>
   <div data-tauri-drag-region class="flex w-full items-center justify-between">
     <!-- encounter info -->
     <!-- time, dmg, dps, ttk -->
     <div data-tauri-drag-region class="flex min-w-0 cursor-default items-center gap-1 overflow-hidden whitespace-nowrap">
-      {#if settings.app.general.bossOnlyDamage}
-        <QuickTooltip tooltip="Boss Only Damage">
-          <img src="/images/icons/app.png" alt="Boss Only Damage" class="size-5 shrink-0" data-tauri-drag-region />
-        </QuickTooltip>
-      {/if}
-      <div data-tauri-drag-region class="w-10">
+      <div class="meter-identity" data-tauri-drag-region>
+        <img
+          src={localEntity ? getClassIcon(localEntity.classId) : "/images/icons/app.png"}
+          alt=""
+          class="meter-app-icon"
+          data-tauri-drag-region
+        />
+        <div class="meter-identity-text" data-tauri-drag-region>
+          <span class="meter-player-name" data-tauri-drag-region>{enc.localPlayer || "Neha"}</span>
+          {#if settings.app.general.showGearScore && localEntity?.combatPower}
+            <span class="meter-player-cp" data-tauri-drag-region>{abbreviateNumber(localEntity.combatPower)} CP</span>
+          {/if}
+        </div>
+      </div>
+      <div data-tauri-drag-region class="meter-time w-10">
         {durationPretty}
       </div>
-      <div class="flex items-center gap-2">
+      <div class="meter-total-stats flex items-center gap-2">
         {@render dataInfo(
           "T. DMG",
           "Total Damage Dealt",
@@ -191,14 +207,14 @@
         {/if}
 
         <button
-          class="meter-icon-button group text-accent-300"
+          class="meter-icon-button meter-lock group text-accent-300"
           onclick={lockMeter}
-          aria-label="Lock Meter"
+          aria-label={misc.locked ? "Unlock Meter" : "Lock Meter"}
+          aria-pressed={misc.locked}
+          title={misc.locked ? "Unlock meter" : "Lock meter in place"}
           data-testid="lock-meter"
         >
-          <QuickTooltip tooltip="Lock meter; restore from the tray or Toggle Clickthrough shortcut">
-            <IconLock class="size-4 group-hover:text-accent-200" />
-          </QuickTooltip>
+          <IconLock class="size-4 group-hover:text-accent-200" />
         </button>
 
         <!-- dropdown menu trigger -->
@@ -287,6 +303,12 @@
       >
         <p class="group-hover:text-accent-500/80 {misc.dummyPanel ? 'text-accent-500/80' : ''}">Scarecrow</p>
         <IconSwords class="size-5 group-hover:text-accent-500/80 {misc.dummyPanel ? 'text-accent-500/80' : ''}" />
+      </button>
+    </QuickTooltip>
+    <QuickTooltip tooltip="Clicks pass to the game; restore from the tray or Toggle Clickthrough shortcut" delay={300}>
+      <button use:melt={$item} class="meter-menu-item group" onclick={passClicksThrough}>
+        <p class="group-hover:text-accent-500/80">Clickthrough</p>
+        <IconPointer class="size-5 group-hover:text-accent-500/80" />
       </button>
     </QuickTooltip>
     <button use:melt={$item} class="meter-menu-item group" onclick={() => openUrl("settings")}>

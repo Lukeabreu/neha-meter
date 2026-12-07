@@ -4,7 +4,7 @@ import type { MeterSettings } from "#lib/settings.ts";
 export function meterFont(font: MeterSettings["font"]): string {
   if (font === "system") return "system-ui, sans-serif";
   if (font === "mono") return "ui-monospace, monospace";
-  return "inherit";
+  return '"Segoe UI", system-ui, sans-serif';
 }
 
 /** Height of a live meter row. */

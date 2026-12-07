@@ -5,7 +5,6 @@
   import { addToast } from "#lib/components/Toaster.svelte";
   import { onMeterTab } from "#lib/api.ts";
   import type { EncounterState } from "#lib/encounter.svelte.js";
-  import { IconLock } from "#lib/icons.ts";
   import { noGameConnectionText, noGameConnectionTitle } from "#lib/neha/capture.ts";
   import { copyListText, type CopyList } from "#lib/neha/copyText.ts";
   import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
@@ -141,10 +140,9 @@
   let hovering = $state(false);
   // Hover brings the header back, so its menu stays reachable.
   let hideChrome = $derived(
-    misc.clickthrough ||
-      (!hovering &&
-        !screenshot.state &&
-        (settings.app.meter.minimal || (settings.app.meter.focusMode && misc.raidInProgress)))
+    !hovering &&
+      !screenshot.state &&
+      (settings.app.meter.minimal || (settings.app.meter.focusMode && misc.raidInProgress))
   );
   let showBoss = $derived(Boolean(enc.encounter?.currentBoss) && settings.app.meter.bossInfo && !hideChrome);
   let showDummyRun = $derived(!misc.clickthrough && (enc.dummyRun !== undefined || misc.dummyPanel));
@@ -152,22 +150,11 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="relative h-full"
+  class="relative flex h-full min-h-0 flex-col"
   bind:this={screenshotDiv}
   onmouseenter={() => (hovering = true)}
   onmouseleave={() => (hovering = false)}
 >
-  {#if misc.clickthrough}
-    <div
-      class="bar-text pointer-events-none absolute top-1 right-2 z-50 flex items-center gap-1 text-xxs font-medium tracking-wider text-neutral-200 uppercase"
-      role="status"
-      aria-label="Meter locked. Use the tray icon or Toggle Clickthrough shortcut to unlock."
-      data-testid="meter-locked"
-    >
-      <IconLock class="size-3" aria-hidden="true" />
-      Locked
-    </div>
-  {/if}
   {#if !hideChrome}
     <LiveEncounterInfo {enc} {screenshotDiv} copyList={copyShownList} />
   {/if}
@@ -184,8 +171,7 @@
   {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="{screenshot.state ? 'overflow-visible' : 'overflow-scroll'} select-none"
-    style="height: {hideChrome ? (showDummyRun ? 'calc(100% - 3.25rem)' : '100%') : `calc(100% - 1.5rem - 1.75rem${showBoss ? ' - 1.75rem' : ''}${showDummyRun ? ' - 3.25rem' : ''})`};"
+    class="meter-content min-h-0 flex-1 {screenshot.state ? 'overflow-visible' : 'overflow-auto'} select-none"
     oncontextmenu={handleRightClick}
   >
     {#if gameFlow.missing && !screenshot.state}

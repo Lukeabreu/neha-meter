@@ -8,6 +8,7 @@
   import { onMount } from "svelte";
 
   let { children }: { children?: import("svelte").Snippet } = $props();
+  let meterLocked = $derived(misc.locked || misc.clickthrough);
 
   onMount(() => {
     setup();
@@ -26,16 +27,17 @@
     if (misc.clickthrough) misc.clickthrough = false;
   }}
   class="live-meter h-screen min-h-screen overflow-hidden"
-  data-locked={misc.clickthrough}
+  data-locked={meterLocked}
+  data-fresh={misc.raidInProgress}
   data-low-performance={settings.app.general.lowPerformanceMode}
   style="opacity: {settings.app.meter.opacity *
     (misc.clickthrough ? settings.app.meter.lockedOpacity : 1)}; font-family: {meterFont(settings.app.meter.font)}"
 >
   <div
     class="meter-frame"
-    class:meter-glass={!misc.clickthrough && settings.app.general.transparent && !settings.app.general.lowPerformanceMode}
+    class:meter-glass={!meterLocked && settings.app.general.transparent && !settings.app.general.lowPerformanceMode}
     style="background-color: rgb(12 12 22 / {meterBackgroundAlpha(
-      misc.clickthrough,
+      meterLocked,
       settings.app.general.transparent,
       settings.app.meter.background
     )})"

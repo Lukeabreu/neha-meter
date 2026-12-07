@@ -50,7 +50,7 @@
     {name}
   </button>
 {/snippet}
-<div class="flex h-6 items-center justify-between border-t px-1 text-neutral-300 select-none" data-meter-surface>
+<div class="meter-footer flex h-6 shrink-0 items-center justify-between border-t px-1 text-neutral-300 select-none" data-meter-surface>
   <div class="flex h-full items-center {screenshot.state ? 'overflow-visible' : 'overflow-x-scroll'} text-xs">
     {@render meterTab("DPS", MeterTab.DAMAGE)}
     {@render meterTab("PARTY", MeterTab.PARTY_BUFFS)}
@@ -61,7 +61,7 @@
       {@render meterTab("DETAILS", MeterTab.DETAILS)}
     {/if}
   </div>
-  <div class="flex items-center gap-1 px-1 tracking-tighter">
+  <div class="meter-footer-status flex items-center gap-1 px-1 tracking-tighter">
     {#if settings.app.meter.showPing && status.ping_ms !== null}
       <span class="text-xs text-neutral-300" title="Ping" data-testid="meter-ping">{status.ping_ms} ms</span>
     {/if}

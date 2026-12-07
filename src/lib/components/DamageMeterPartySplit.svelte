@@ -89,7 +89,7 @@
 
 <div class="flex flex-col space-y-2">
   {#each partiesWithEsthers.filter((p) => p.members.length > 0) as party (party.title)}
-    <table class="isolate w-full table-fixed">
+    <table class="isolate w-full table-fixed" class:live-damage-table={enc.live}>
       <thead class="z-40 h-6 {enc.live ? 'sticky top-0' : ''}">
         <tr class="bg-neutral-900">
           <th class="relative w-7 px-2 font-normal tracking-tight whitespace-nowrap">
@@ -112,7 +112,8 @@
           <tr
             animate:flip={{ duration: 200 }}
             style={enc.live ? `height: ${rowHeight(settings.app.meter.barHeight)}` : undefined}
-            class="h-7 px-2 py-1 {clickable && settings.app.general.underlineHovered ? 'hover:underline' : ''}"
+            class="meter-player-row h-7 px-2 py-1 {clickable && settings.app.general.underlineHovered ? 'hover:underline' : ''}"
+            class:self-row={enc.live && member.entity.name === enc.localPlayer}
             class:opacity-50={enc.live && settings.app.meter.dimDead && member.entity.isDead}
             onclick={clickable ? () => inspectPlayer(member.entity.name) : null}
           >

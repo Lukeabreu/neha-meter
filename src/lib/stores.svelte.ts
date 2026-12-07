@@ -200,6 +200,7 @@ export class Misc {
   reset = $state(false);
   paused = $state(false);
   missingInfo = $state(false);
+  locked = $state(false);
   clickthrough = $state(false);
   modifyingShortcuts = $state(false);
   dummyPanel = $state(false);

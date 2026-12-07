@@ -64,7 +64,7 @@
     // Damage dealt
     {
       show(enc) {
-        return enc.curSettings.damage;
+        return enc.curSettings.damage || enc.live;
       },
       headerText: "DMG",
       headerTooltip: "Damage Dealt",
