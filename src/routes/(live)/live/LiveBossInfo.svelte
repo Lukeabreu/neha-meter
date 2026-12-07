@@ -103,7 +103,7 @@
   });
 </script>
 
-<div class="meter-boss bar-text relative isolate h-[15px] shrink-0 border-b select-none" data-meter-surface>
+<div class="meter-boss bar-text relative isolate h-[22px] shrink-0 border-b select-none" data-meter-surface>
   <!-- hp bar background -->
   {#if bossHp}
     {#if bossShield}
@@ -133,7 +133,7 @@
   {/if}
 
   <!-- boss info -->
-  <div class="relative h-full px-[7px] text-[10px] leading-[15px] tracking-tight">
+  <div class="relative h-full px-[7px] text-[11px] leading-[22px] tracking-tight">
     <div class="flex h-full items-center justify-between gap-2">
       <div class="flex min-w-0 items-baseline gap-1 {stagger ? 'pl-14' : ''}">
         <div class="meter-boss-name min-w-0 truncate font-semibold">

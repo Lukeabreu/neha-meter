@@ -33,6 +33,7 @@ import IconTrash from "~icons/lucide/trash2";
 import IconUndo from "~icons/lucide/undo";
 import IconCloudUpload from "~icons/lucide/upload";
 import IconX from "~icons/lucide/x";
+import IconZap from "~icons/lucide/zap";
 import IconPause from "~icons/ph/pause-fill";
 
 export {
@@ -71,5 +72,6 @@ export {
   IconSwords,
   IconTriangleAlert,
   IconUndo,
-  IconX
+  IconX,
+  IconZap
 };

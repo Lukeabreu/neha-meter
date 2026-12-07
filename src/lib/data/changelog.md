@@ -1,5 +1,32 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.8
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### NEW
+
+- event timers: Shugo Festival, Spacetime Rift, Dimensional Invasion, Arena of Tactics and the daily reset now appear in the footer with the event icons, colours, glow and opening animation used by LOXIN; hover them to see every visible event and its exact status
+- settings, Meter, Event Timers: show or hide each event, choose the region, show every countdown, or only show events shortly before they open
+- sound alerts: play a chime when an event opens and at the daily reset. Settings, Meter, Sound Alerts has six sounds, volume, a 1–5 minute heads-up and Play while tabbed out; use Play to preview the selected sound
+- the footer stays visible in Locked Mode with a rounded glass surface, working tabs, event timers and status pills. Ping and FPS use green, yellow or red according to the measurement; character energy and its bonus share one pill, with the base value in white and the bonus in blue
+- browser QA: `npm run qa:live` opens a local live meter with players, a boss, events and status presets; the live settings page is available at `/settings`, and changes to the interface or mock reload automatically
+- the boss HP bar is taller, and the damage and DPS values and column headings use a more compact font
+
+#### BUG FIXES AND IMPROVEMENTS
+
+- a killed boss stays on the meter after its result is saved and does not time out; the next boss fight starts with a clean meter, while ordinary monster encounters clear after 30 seconds without combat
+- monsters attacked during a boss fight no longer replace the boss result or add their damage-only time to boss-only DPS; each player's DPS uses their boss damage over their own boss-activity time, and the party total uses the party's combined boss-activity time
+- Locked Mode no longer leaves sort underlines, self-row accents, damage-bar edges or stray frame borders around the meter
+- settings columns such as Crit and Stagger are visible again in the detailed live table; with only damage, DPS and damage share enabled, the compact LOXIN-style list remains
+
+---
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.6
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">

@@ -382,7 +382,12 @@ export class EncounterState {
   /**
    * This dps is only used in live encounters, for logs it is obtained in encounterDamageStats
    */
-  dps = $derived(this.duration <= 0 ? 0 : this.totalDamageDealt / (this.duration / 1000));
+  dps = $derived.by(() => {
+    if (this.live && settings.app.general.bossOnlyDamage && this.encounter?.currentBoss) {
+      return this.encounter.encounterDamageStats.dps;
+    }
+    return this.duration <= 0 ? 0 : this.totalDamageDealt / (this.duration / 1000);
+  });
 
   /**
    * Array of players in the encounter, sorted by damage taken (descending).

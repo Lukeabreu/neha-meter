@@ -123,6 +123,7 @@ pub enum FeedMessage {
     Energy {
         timestamp_ms: u64,
         energy: u32,
+        energy_bonus: u32,
     },
 }
 
@@ -427,7 +428,8 @@ impl CombatFeed {
                             &mut hits,
                             FeedMessage::Energy {
                                 timestamp_ms,
-                                energy: energy.base.saturating_add(energy.bonus),
+                                energy: energy.base,
+                                energy_bonus: energy.bonus,
                             },
                         );
                     }

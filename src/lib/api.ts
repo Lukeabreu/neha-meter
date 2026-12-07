@@ -73,6 +73,7 @@ export const setClickthrough = (set: boolean): Promise<void> => invoke("set_clic
 export interface NehaStatus {
   ping_ms: number | null;
   energy: number | null;
+  energy_bonus: number | null;
   fps: number | null;
 }
 

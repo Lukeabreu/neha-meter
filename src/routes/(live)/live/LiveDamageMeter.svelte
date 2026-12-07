@@ -25,7 +25,7 @@
   let meterState = $state(MeterState.PARTY);
   let tab = $state(MeterTab.DAMAGE);
   let playerName = $state("");
-  let status = $state<NehaStatus>({ ping_ms: null, energy: null, fps: null });
+  let status = $state<NehaStatus>({ ping_ms: null, energy: null, energy_bonus: null, fps: null });
   let player = $derived.by(() => {
     if (playerName && enc.encounter) {
       return enc.encounter.entities[playerName];
@@ -184,7 +184,7 @@
   onmouseleave={() => (hovering = false)}
 >
   {#if !hideChrome}
-    <LiveEncounterInfo {enc} {status} {screenshotDiv} copyList={copyShownList} />
+    <LiveEncounterInfo {enc} {screenshotDiv} copyList={copyShownList} />
   {/if}
   {#if showBoss && enc.encounter?.currentBoss}
     <LiveBossInfo

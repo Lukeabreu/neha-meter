@@ -149,6 +149,16 @@ export interface MeterSettings extends CommonSettings {
   showPing: boolean;
   showFps: boolean;
   showEnergy: boolean;
+  showEvents: boolean;
+  hiddenEvents: string[];
+  eventCountdown: boolean;
+  eventUpcomingMin: number;
+  eventRegion: number;
+  eventSound: boolean;
+  eventSoundVolume: number;
+  soundAway: boolean;
+  soundWarnMin: number;
+  alertSound: "wood" | "bell" | "shimmer" | "ping" | "pluck" | "found";
   /** Hides the live and mini meter outside fights, 10 s after the last one. */
   combatOnly: boolean;
   /** Strength of the background behind the rows, 0 to 1; text and bars keep their colour. */
@@ -290,6 +300,16 @@ export const defaultSettings: AppSettings = {
     showPing: false,
     showFps: false,
     showEnergy: false,
+    showEvents: true,
+    hiddenEvents: [],
+    eventCountdown: false,
+    eventUpcomingMin: 0,
+    eventRegion: 0,
+    eventSound: false,
+    eventSoundVolume: 50,
+    soundAway: true,
+    soundWarnMin: 0,
+    alertSound: "wood",
     combatOnly: false,
     background: 1,
     font: "default",
