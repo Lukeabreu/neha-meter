@@ -947,7 +947,18 @@ impl CombatFeed {
     }
 
     fn spawn(&mut self, timestamp_ms: u64, spawn: &SpawnRecord) {
-        match &spawn.owner {
+        let owner = spawn.owner.clone().or_else(|| {
+            let owner_id = spawn.owner_id?;
+            self.actors
+                .get(&owner_id)
+                .map(|actor| actor.name.clone())
+                .or_else(|| {
+                    (self.local == Some(owner_id))
+                        .then(|| self.local_name.clone())
+                        .flatten()
+                })
+        });
+        match &owner {
             Some(owner) => {
                 let unnamed_local = self
                     .local
@@ -973,7 +984,7 @@ impl CombatFeed {
                 };
             }
         }
-        let unowned = spawn.owner.is_none();
+        let unowned = spawn.owner.is_none() && spawn.owner_id.is_none();
         let npc = unowned.then(|| neha_catalog::npc(spawn.npc_code)).flatten();
         let dummy = unowned && neha_catalog::training_dummy(spawn.npc_code);
         let name = match npc {
@@ -1466,6 +1477,7 @@ mod tests {
                 hp: 1_000,
                 max_hp: 1_000,
                 owner: None,
+                owner_id: None,
             }),
         )
     }
@@ -2633,6 +2645,41 @@ mod tests {
                 ..spawn
             }),
         )
+    }
+
+    fn summon_by_id(actor_id: u32, owner_id: u32) -> (u64, CombatRecord) {
+        let (timestamp_ms, CombatRecord::Spawn(spawn)) = summon(actor_id, "unused") else {
+            unreachable!()
+        };
+        (
+            timestamp_ms,
+            CombatRecord::Spawn(SpawnRecord {
+                owner: None,
+                owner_id: Some(owner_id),
+                ..spawn
+            }),
+        )
+    }
+
+    #[test]
+    fn summon_owner_actor_id_resolves_to_the_known_player_not_a_stranger() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        feed.apply([
+            roster(&["Neha", "Kael"]),
+            summon_by_id(600, 301),
+            summon_by_id(601, 999),
+            hit(10, 600, 9_001, 100),
+            hit(11, 601, 9_001, 400),
+        ]);
+
+        let sources: Vec<(u64, String, u64)> = events
+            .next_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| (event.source.id, event.source.name, event.damage))
+            .collect();
+        assert_eq!(sources, [(301, "Kael".to_owned(), 100)]);
     }
 
     #[test]

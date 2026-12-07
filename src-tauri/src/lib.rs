@@ -1908,6 +1908,7 @@ mod tests {
                 hp: 1_000,
                 max_hp: 1_000,
                 owner: None,
+                owner_id: None,
             }),
         )
     }
