@@ -65,7 +65,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div oncontextmenu={back} data-testid="neha-tab">
   {#if entity}
-    <div class="flex h-6 items-center bg-neutral-900 px-2 text-xs">
+    <div class="flex h-6 items-center px-2 text-xs {enc.live ? '' : 'bg-neutral-900'}" data-meter-surface>
       <Back handleRightClick={() => back()} />
     </div>
   {/if}

@@ -75,7 +75,7 @@
   });
 </script>
 
-<div class="h-13 border-b border-black bg-neutral-900/70 select-none">
+<div class="h-13 border-b select-none" data-meter-surface>
   <div class="relative isolate flex h-7 items-center gap-3 overflow-hidden px-2 tracking-tighter whitespace-nowrap">
     {#if view?.progress != null}
       <div
@@ -133,7 +133,7 @@
       </div>
     {/if}
   </div>
-  <div class="flex h-6 items-center gap-2 bg-neutral-900/60 px-2 text-xs whitespace-nowrap">
+  <div class="flex h-6 items-center gap-2 border-t border-white/5 px-2 text-xs whitespace-nowrap">
     <QuickTooltip
       tooltip={running
         ? "The label of this run was set when it started"

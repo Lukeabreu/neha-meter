@@ -5,6 +5,7 @@
   import { addToast } from "#lib/components/Toaster.svelte";
   import { onMeterTab } from "#lib/api.ts";
   import type { EncounterState } from "#lib/encounter.svelte.js";
+  import { IconLock } from "#lib/icons.ts";
   import { noGameConnectionText, noGameConnectionTitle } from "#lib/neha/capture.ts";
   import { copyListText, type CopyList } from "#lib/neha/copyText.ts";
   import { gameFlow } from "#lib/neha/gameFlow.svelte.ts";
@@ -140,21 +141,33 @@
   let hovering = $state(false);
   // Hover brings the header back, so its menu stays reachable.
   let hideChrome = $derived(
-    !hovering &&
-      !screenshot.state &&
-      (settings.app.meter.minimal || (settings.app.meter.focusMode && misc.raidInProgress))
+    misc.clickthrough ||
+      (!hovering &&
+        !screenshot.state &&
+        (settings.app.meter.minimal || (settings.app.meter.focusMode && misc.raidInProgress)))
   );
   let showBoss = $derived(Boolean(enc.encounter?.currentBoss) && settings.app.meter.bossInfo && !hideChrome);
-  let showDummyRun = $derived(enc.dummyRun !== undefined || misc.dummyPanel);
+  let showDummyRun = $derived(!misc.clickthrough && (enc.dummyRun !== undefined || misc.dummyPanel));
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="h-full"
+  class="relative h-full"
   bind:this={screenshotDiv}
   onmouseenter={() => (hovering = true)}
   onmouseleave={() => (hovering = false)}
 >
+  {#if misc.clickthrough}
+    <div
+      class="bar-text pointer-events-none absolute top-1 right-2 z-50 flex items-center gap-1 text-xxs font-medium tracking-wider text-neutral-200 uppercase"
+      role="status"
+      aria-label="Meter locked. Use the tray icon or Toggle Clickthrough shortcut to unlock."
+      data-testid="meter-locked"
+    >
+      <IconLock class="size-3" aria-hidden="true" />
+      Locked
+    </div>
+  {/if}
   {#if !hideChrome}
     <LiveEncounterInfo {enc} {screenshotDiv} copyList={copyShownList} />
   {/if}
@@ -177,7 +190,12 @@
   >
     {#if gameFlow.missing && !screenshot.state}
       <!-- In the flow of the list, above the rows, so it pushes them down and never lies on one. -->
-      <div class="bg-black/50 px-2 py-1 text-xs text-red-400" role="status" data-testid="no-game-connection">
+      <div
+        class="px-2 py-1 text-xs text-red-300"
+        role="status"
+        data-testid="no-game-connection"
+        data-meter-surface
+      >
         <span class="font-medium">{noGameConnectionTitle}</span>
         {noGameConnectionText}
       </div>

@@ -113,7 +113,7 @@
   });
 </script>
 
-<div class="relative isolate h-7 border-y border-black bg-neutral-900/70 select-none">
+<div class="bar-text relative isolate h-7 border-y select-none" data-meter-surface>
   <!-- hp bar background -->
   {#if bossHp}
     {#if bossShield}

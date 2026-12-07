@@ -7,11 +7,15 @@
 </script>
 
 {#snippet meterTab(name: string, t: MeterTab)}
-  <button class="shrink-0 rounded-xs px-1.5 transition {tab === t ? 'bg-accent-500/40' : ''}" onclick={() => (tab = t)}>
+  <button
+    class="meter-tab {tab === t ? 'meter-tab-active' : ''}"
+    aria-pressed={tab === t}
+    onclick={() => (tab = t)}
+  >
     {name}
   </button>
 {/snippet}
-<div class="flex h-6 items-center justify-between bg-neutral-800/70 px-1 text-neutral-300 select-none">
+<div class="flex h-6 items-center justify-between border-t px-1 text-neutral-300 select-none" data-meter-surface>
   <div class="flex h-full items-center {screenshot.state ? 'overflow-visible' : 'overflow-x-scroll'} text-xs">
     {@render meterTab("DPS", MeterTab.DAMAGE)}
     {@render meterTab("PARTY", MeterTab.PARTY_BUFFS)}

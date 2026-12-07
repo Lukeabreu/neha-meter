@@ -13,3 +13,13 @@ export function rowHeight(height: MeterSettings["barHeight"]): string {
   if (height === "tall") return "2.25rem";
   return "1.75rem";
 }
+
+/** Strength of the live meter's glass surface; locking removes it completely. */
+export function meterBackgroundAlpha(
+  locked: boolean,
+  transparent: boolean,
+  background: number,
+): number {
+  if (locked) return 0;
+  return (transparent ? 0.62 : 0.94) * background;
+}

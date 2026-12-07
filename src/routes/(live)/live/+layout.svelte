@@ -1,7 +1,7 @@
 <script lang="ts">
   import OledCare from "#lib/components/OledCare.svelte";
   import Toaster from "#lib/components/Toaster.svelte";
-  import { meterFont } from "#lib/neha/looks.ts";
+  import { meterBackgroundAlpha, meterFont } from "#lib/neha/looks.ts";
   import { misc, settings } from "#lib/stores.svelte.ts";
   import { onClickthrough, setAlwaysOnTop } from "#lib/api.ts";
   import { setup } from "#lib/utils/setup.ts";
@@ -26,13 +26,24 @@
     if (misc.clickthrough) misc.clickthrough = false;
   }}
   class="live-meter h-screen min-h-screen overflow-hidden"
-  style="background-color: rgb(23 23 23 / {(settings.app.general.transparent ? 0.25 : 0.95) *
-    settings.app.meter.background}); opacity: {settings.app.meter.opacity *
+  data-locked={misc.clickthrough}
+  data-low-performance={settings.app.general.lowPerformanceMode}
+  style="opacity: {settings.app.meter.opacity *
     (misc.clickthrough ? settings.app.meter.lockedOpacity : 1)}; font-family: {meterFont(settings.app.meter.font)}"
 >
-  <OledCare>
-    {@render children?.()}
-  </OledCare>
+  <div
+    class="meter-frame"
+    class:meter-glass={!misc.clickthrough && settings.app.general.transparent && !settings.app.general.lowPerformanceMode}
+    style="background-color: rgb(12 12 22 / {meterBackgroundAlpha(
+      misc.clickthrough,
+      settings.app.general.transparent,
+      settings.app.meter.background
+    )})"
+  >
+    <OledCare>
+      {@render children?.()}
+    </OledCare>
+  </div>
 </div>
 
 <style lang="postcss">

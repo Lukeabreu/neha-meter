@@ -1,5 +1,13 @@
 <script lang="ts">
-  import { openMostRecentEncounter, openUrl, resetRequest, saveRequest, toggleMeterPause } from "#lib/api.ts";
+  import {
+    emitClickthrough,
+    openMostRecentEncounter,
+    openUrl,
+    resetRequest,
+    saveRequest,
+    setClickthrough,
+    toggleMeterPause
+  } from "#lib/api.ts";
   import LiveShareButton from "#lib/components/LiveShareButton.svelte";
   import { nehaFeatures } from "#lib/neha/features.ts";
   import QuickTooltip from "#lib/components/QuickTooltip.svelte";
@@ -8,10 +16,10 @@
     IconCamera,
     IconCopy,
     IconChevronDown,
+    IconLock,
     IconMinus,
     IconPause,
     IconPlay,
-    IconPointer,
     IconRefresh,
     IconSave,
     IconSettings,
@@ -66,6 +74,13 @@
   const showEnrage = new MediaQuery("min-width: 600px");
   const showPace = new MediaQuery("min-width: 680px");
   const minHeight = new MediaQuery("min-height: 200px");
+  const reduceMotion = new MediaQuery("(prefers-reduced-motion: reduce)");
+
+  async function lockMeter() {
+    await setClickthrough(true);
+    misc.clickthrough = true;
+    await emitClickthrough(true);
+  }
 </script>
 
 {#snippet dataInfo(name: string, tooltip: string, data: string, dataTooltip: string, dataClass = "text-neutral-300")}
@@ -81,7 +96,7 @@
   </div>
 {/snippet}
 
-<div class="flex h-7 items-center bg-neutral-900/80 px-1 pr-2">
+<div class="flex h-7 items-center border-b px-1 pr-2" data-meter-surface>
   <div data-tauri-drag-region class="flex w-full items-center justify-between">
     <!-- encounter info -->
     <!-- time, dmg, dps, ttk -->
@@ -129,41 +144,45 @@
       <!-- menu icons depending on how big window is -->
       <div class="flex shrink-0 items-center gap-0.5 text-neutral-300">
         {#if minWidth.current}
-          <button class="group" onclick={() => openMostRecentEncounter()}>
+          <button class="meter-icon-button group" onclick={() => openMostRecentEncounter()} aria-label="Open Recent Log">
             <QuickTooltip tooltip="Open Recent Log">
-              <IconUndo class="size-5 group-hover:text-accent-500/80" />
+              <IconUndo class="size-4.5 group-hover:text-accent-300" />
             </QuickTooltip>
           </button>
         {/if}
         {#if showTwo.current && nehaFeatures.screenshot}
-          <button class="group" onclick={() => takeScreenshot(screenshotDiv)}>
+          <button class="meter-icon-button group" onclick={() => takeScreenshot(screenshotDiv)} aria-label="Take Screenshot">
             <QuickTooltip tooltip="Take Screenshot">
-              <IconCamera class="size-5 group-hover:text-accent-500/80" />
+              <IconCamera class="size-4.5 group-hover:text-accent-300" />
             </QuickTooltip>
           </button>
         {/if}
         {#if showThree.current}
-          <button class="group" onclick={() => resetRequest()}>
+          <button class="meter-icon-button group" onclick={() => resetRequest()} aria-label="Reset Session">
             <QuickTooltip tooltip="Reset Session">
-              <IconRefresh class="size-4.5 group-hover:text-accent-500/80" />
+              <IconRefresh class="size-4 group-hover:text-accent-300" />
             </QuickTooltip>
           </button>
         {/if}
         {#if showFour.current}
-          <button class="group" onclick={() => toggleMeterPause()}>
+          <button
+            class="meter-icon-button group"
+            onclick={() => toggleMeterPause()}
+            aria-label={misc.paused ? "Resume Session" : "Pause Session"}
+          >
             <QuickTooltip tooltip={misc.paused ? "Resume Session" : "Pause Session"}>
               {#if misc.paused}
-                <IconPlay class="size-5 animate-pulse text-accent-500/80 group-hover:text-accent-500/80" />
+                <IconPlay class="size-4.5 motion-safe:animate-pulse text-accent-400 group-hover:text-accent-300" />
               {:else}
-                <IconPause class="size-5 opacity-80 group-hover:text-accent-500/80" />
+                <IconPause class="size-4.5 opacity-80 group-hover:text-accent-300" />
               {/if}
             </QuickTooltip>
           </button>
         {/if}
         {#if copyList && settings.app.meter.copyButton}
-          <button class="group" onclick={copyList} data-testid="copy-list">
+          <button class="meter-icon-button group" onclick={copyList} data-testid="copy-list" aria-label="Copy List">
             <QuickTooltip tooltip="Copy this list as text for a chat">
-              <IconCopy class="size-4.5 group-hover:text-accent-500/80" />
+              <IconCopy class="size-4 group-hover:text-accent-300" />
             </QuickTooltip>
           </button>
         {/if}
@@ -171,19 +190,30 @@
           <LiveShareButton />
         {/if}
 
+        <button
+          class="meter-icon-button group text-accent-300"
+          onclick={lockMeter}
+          aria-label="Lock Meter"
+          data-testid="lock-meter"
+        >
+          <QuickTooltip tooltip="Lock meter; restore from the tray or Toggle Clickthrough shortcut">
+            <IconLock class="size-4 group-hover:text-accent-200" />
+          </QuickTooltip>
+        </button>
+
         <!-- dropdown menu trigger -->
-        <button use:melt={$trigger} class="">
+        <button use:melt={$trigger} class="meter-icon-button" aria-label="More Meter Actions">
           <IconChevronDown
-            class="size-5 transform transition-all duration-300 hover:text-accent-500/80 {$open
-              ? '-rotate-180 text-accent-500/80'
+            class="size-4.5 transform transition-transform duration-150 motion-reduce:transition-none hover:text-accent-300 {$open
+              ? '-rotate-180 text-accent-300'
               : ''}"
           />
         </button>
 
         <!-- minimize window -->
-        <button class="group" onclick={() => appWindow.hide()}>
+        <button class="meter-icon-button group" onclick={() => appWindow.hide()} aria-label="Minimize Meter">
           <QuickTooltip tooltip="Minimize">
-            <IconMinus class="size-5 group-hover:text-accent-500/80" />
+            <IconMinus class="size-4.5 group-hover:text-accent-300" />
           </QuickTooltip>
         </button>
       </div>
@@ -195,15 +225,16 @@
 {#if $open}
   <div
     use:melt={$menu}
-    class="noscroll flex flex-col gap-0.5 rounded-md bg-neutral-800/80 p-1 px-2 text-sm shadow-lg drop-shadow-lg backdrop-blur-xl {!minHeight.current
+    class="noscroll flex flex-col gap-0.5 rounded-lg border border-white/10 bg-neutral-900/85 p-1 text-sm text-neutral-200 shadow-2xl {!minHeight.current
       ? 'max-h-20 overflow-y-scroll'
-      : ''} {settings.app.general.accentColor} text-neutral-300"
-    transition:fly={{ duration: 150, y: -10 }}
+      : ''} {settings.app.general.accentColor}"
+    data-meter-surface
+    transition:fly={{ duration: reduceMotion.current ? 0 : 150, y: reduceMotion.current ? 0 : -10 }}
   >
     {#if !minWidth.current}
       <button
         use:melt={$item}
-        class="group flex items-center justify-between gap-2"
+        class="meter-menu-item group"
         onclick={() => openMostRecentEncounter()}
       >
         <p class="group-hover:text-accent-500/80">Recent</p>
@@ -213,7 +244,7 @@
     {#if !showTwo.current && nehaFeatures.screenshot}
       <button
         use:melt={$item}
-        class="group flex items-center justify-between gap-2"
+        class="meter-menu-item group"
         onclick={() => takeScreenshot(screenshotDiv)}
       >
         <p class="group-hover:text-accent-500/80">Screenshot</p>
@@ -221,16 +252,16 @@
       </button>
     {/if}
     {#if !showThree.current}
-      <button use:melt={$item} class="group flex items-center justify-between gap-2" onclick={() => resetRequest()}>
+      <button use:melt={$item} class="meter-menu-item group" onclick={() => resetRequest()}>
         <p class="group-hover:text-accent-500/80">Reset</p>
         <IconRefresh class="size-5 group-hover:text-accent-500/80" />
       </button>
     {/if}
     {#if !showFour.current}
-      <button use:melt={$item} class="group flex items-center justify-between gap-2" onclick={() => toggleMeterPause()}>
+      <button use:melt={$item} class="meter-menu-item group" onclick={() => toggleMeterPause()}>
         <p class="group-hover:text-accent-500/80">{misc.paused ? "Resume" : "Pause"}</p>
         {#if misc.paused}
-          <IconPlay class="size-5 animate-pulse text-accent-500/80 group-hover:text-accent-500/80" />
+          <IconPlay class="size-5 motion-safe:animate-pulse text-accent-500/80 group-hover:text-accent-500/80" />
         {:else}
           <IconPause class="size-5 opacity-80 group-hover:text-accent-500/80" />
         {/if}
@@ -238,7 +269,7 @@
     {/if}
     <button
       use:melt={$item}
-      class="group flex items-center justify-between gap-2"
+      class="meter-menu-item group"
       onclick={() => {
         if (enc.encounter) {
           saveRequest();
@@ -251,27 +282,14 @@
     <QuickTooltip tooltip="Timed runs on a Training Scarecrow: set a label and see your best and last run" delay={300}>
       <button
         use:melt={$item}
-        class="group flex w-full items-center justify-between gap-2"
+        class="meter-menu-item group"
         onclick={() => (misc.dummyPanel = !misc.dummyPanel)}
       >
         <p class="group-hover:text-accent-500/80 {misc.dummyPanel ? 'text-accent-500/80' : ''}">Scarecrow</p>
         <IconSwords class="size-5 group-hover:text-accent-500/80 {misc.dummyPanel ? 'text-accent-500/80' : ''}" />
       </button>
     </QuickTooltip>
-    <QuickTooltip tooltip="click icon in system tray to disable" delay={300}>
-      <button
-        use:melt={$item}
-        class="group flex items-center justify-between gap-2"
-        onclick={async () => {
-          await appWindow.setIgnoreCursorEvents(true);
-          misc.clickthrough = true;
-        }}
-      >
-        <p class="group-hover:text-accent-500/80">Clickthrough</p>
-        <IconPointer class="size-5 group-hover:text-accent-500/80" />
-      </button>
-    </QuickTooltip>
-    <button use:melt={$item} class="group flex items-center justify-between gap-2" onclick={() => openUrl("settings")}>
+    <button use:melt={$item} class="meter-menu-item group" onclick={() => openUrl("settings")}>
       <p class="group-hover:text-accent-500/80">Settings</p>
       <IconSettings class="size-5 group-hover:text-accent-500/80" />
     </button>
