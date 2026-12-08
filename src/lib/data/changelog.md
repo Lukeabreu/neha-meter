@@ -1,5 +1,22 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.9
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### BUG FIXES
+
+- Locked Mode removes the outer frame completely; only the header and footer keep their own rounded borders
+- FPS collection uses a dedicated PresentMon session and replaces a stale Neha capture instead of competing with another PresentMon session
+- character energy no longer waits for the local actor to be identified, so its contents ticket reaches the footer immediately and cannot be dropped from the initial combat queue
+
+---
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.8
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">

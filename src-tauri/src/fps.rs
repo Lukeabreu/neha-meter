@@ -81,17 +81,7 @@ mod windows {
         fn run(self: Arc<Self>) {
             while self.enabled.load(Ordering::Relaxed) {
                 let result = Command::new(executable())
-                    .args([
-                        "--process_name",
-                        PROCESS,
-                        "--output_stdout",
-                        "--no_console_stats",
-                        "--v1_metrics",
-                        "--no_track_gpu",
-                        "--no_track_input",
-                        "--no_track_display",
-                        "--terminate_on_proc_exit",
-                    ])
+                    .args(arguments())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
                     .creation_flags(NO_WINDOW)
@@ -146,6 +136,23 @@ mod windows {
                 let _ = child.wait();
             }
         }
+    }
+
+    fn arguments() -> [&'static str; 12] {
+        [
+            "--process_name",
+            PROCESS,
+            "--session_name",
+            "NehaMeter",
+            "--stop_existing_session",
+            "--output_stdout",
+            "--no_console_stats",
+            "--v1_metrics",
+            "--no_track_gpu",
+            "--no_track_input",
+            "--no_track_display",
+            "--terminate_on_proc_exit",
+        ]
     }
 
     fn executable() -> std::path::PathBuf {
@@ -269,6 +276,16 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn presentmon_uses_an_isolated_session_and_replaces_its_stale_capture() {
+            let args = arguments();
+            let session = args
+                .windows(2)
+                .position(|pair| pair == ["--session_name", "NehaMeter"]);
+            assert_eq!(session, Some(2));
+            assert!(args.contains(&"--stop_existing_session"));
+        }
 
         #[test]
         fn presentmon_csv_becomes_fps_and_other_processes_are_ignored() {

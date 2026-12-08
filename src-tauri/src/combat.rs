@@ -274,6 +274,10 @@ impl CombatFeed {
         let mut ready = Vec::new();
         for (timestamp_ms, record) in records {
             if self.local.is_none() {
+                if matches!(record, CombatRecord::ResourceStatus(_)) {
+                    self.decide(vec![(timestamp_ms, record)]);
+                    continue;
+                }
                 let Some(local) = local_actor(&record) else {
                     self.hold(timestamp_ms, record);
                     continue;
@@ -1455,8 +1459,9 @@ fn class_of_skill(raw_skill_id: u32) -> Option<Class> {
 #[cfg(test)]
 mod tests {
     use neha_protocol::{
-        BuffRecord, CombatPowerRecord, DespawnRecord, HealthRecord, MapRecord, PartyMember,
-        PartyProfileRecord, PartyRecord, SkillUseRecord, SpawnRecord,
+        BuffRecord, CombatPowerRecord, DespawnRecord, EnergyRecord, HealthRecord, MapRecord,
+        PartyMember, PartyProfileRecord, PartyRecord, ResourceStatusRecord, SkillUseRecord,
+        SpawnRecord,
     };
 
     use super::*;
@@ -1664,6 +1669,29 @@ mod tests {
         assert_eq!(latency_ms(client_ms + 24, dotnet_ms), Some(24));
         assert_eq!(latency_ms(client_ms - 1, dotnet_ms), None);
         assert_eq!(latency_ms(client_ms + 2_001, dotnet_ms), None);
+    }
+
+    #[test]
+    fn energy_does_not_wait_for_the_local_actor() {
+        let (mut feed, events) = feed();
+        feed.apply([(
+            10,
+            CombatRecord::ResourceStatus(ResourceStatusRecord {
+                energy: Some(EnergyRecord {
+                    base: 600,
+                    bonus: 30,
+                }),
+            }),
+        )]);
+
+        assert_eq!(
+            events.others(),
+            [FeedMessage::Energy {
+                timestamp_ms: 10,
+                energy: 600,
+                energy_bonus: 30,
+            }]
+        );
     }
 
     #[test]
