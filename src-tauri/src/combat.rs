@@ -882,13 +882,17 @@ impl CombatFeed {
             profile.name,
             profile.actor_id
         );
-        self.member_power.insert(profile.name.clone(), combat_power);
+        self.update_power(&profile.name, profile.actor_id, combat_power);
+    }
+
+    fn update_power(&mut self, name: &str, actor_id: Option<u32>, combat_power: u64) {
+        self.member_power.insert(name.to_owned(), combat_power);
         let mut actors: Vec<u32> = self
             .actors
             .iter()
-            .filter(|(_, actor)| actor.name == profile.name)
+            .filter(|(_, actor)| actor.name == name)
             .map(|(actor_id, _)| *actor_id)
-            .chain(profile.actor_id)
+            .chain(actor_id)
             .collect();
         actors.sort_unstable();
         actors.dedup();
@@ -929,6 +933,11 @@ impl CombatFeed {
     fn join(&mut self, record: PartyRecord) {
         match record {
             PartyRecord::Roster(members) => {
+                for member in &members {
+                    if member.combat_power > 0 {
+                        self.update_power(&member.name, None, member.combat_power);
+                    }
+                }
                 let party: HashSet<String> =
                     members.into_iter().map(|member| member.name).collect();
                 if party != self.party {
@@ -938,6 +947,9 @@ impl CombatFeed {
                 }
             }
             PartyRecord::Member(member) => {
+                if member.combat_power > 0 {
+                    self.update_power(&member.name, None, member.combat_power);
+                }
                 if self.party.insert(member.name.clone()) {
                     log::info!("combat: party member joined: {}", member.name);
                     self.log_party();
@@ -1571,6 +1583,7 @@ mod tests {
             name: name.to_owned(),
             job: 20,
             level: 45,
+            combat_power: 0,
         }
     }
 
@@ -3540,6 +3553,34 @@ mod tests {
         feed.apply([profile("Mira", None, 236_902)]);
 
         assert_eq!(powers(&events.others()), [(302, Some(236_902))]);
+    }
+
+    #[test]
+    fn party_updates_replace_a_members_loading_combat_power() {
+        let (mut feed, events) = feed();
+        feed.apply(party_of_three());
+        let _ = events.others();
+        feed.apply([profile("Mira", Some(302), 213_000)]);
+        assert_eq!(powers(&events.others()), [(302, Some(213_000))]);
+
+        let mut mira = member("Mira");
+        mira.combat_power = 283_000;
+        feed.apply([party(PartyRecord::Member(mira.clone()))]);
+        assert_eq!(powers(&events.others()), [(302, Some(283_000))]);
+
+        mira.combat_power = 284_000;
+        feed.apply([party(PartyRecord::Roster(vec![
+            member("Neha"),
+            mira.clone(),
+        ]))]);
+        assert_eq!(powers(&events.others()), [(302, Some(284_000))]);
+
+        mira.combat_power = 0;
+        feed.apply([party(PartyRecord::Member(mira))]);
+        assert!(
+            powers(&events.others()).is_empty(),
+            "zero must not erase a known CP"
+        );
     }
 
     fn local_skill_use(timestamp_ms: u64, actor_id: u32) -> (u64, CombatRecord) {

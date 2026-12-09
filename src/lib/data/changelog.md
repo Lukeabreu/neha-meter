@@ -1,5 +1,20 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.12
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### BUG FIXES
+
+- party and raid combat power now follows roster and member updates, so a participant who finishes loading with a higher CP no longer keeps the initial value
+
+---
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.11
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
