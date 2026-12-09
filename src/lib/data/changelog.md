@@ -1,5 +1,23 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.10
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### BUG FIXES
+
+- a killed boss clears from the live meter after 30 seconds without a new target; killing an ordinary monster clears a non-boss encounter at once
+- killing an add during a boss fight preserves the encounter, its start time and all boss-only metrics when switching back to the boss
+- Past Encounters shows class-coloured damage bars on player rows again
+- Locked Mode removes the header and footer borders and backgrounds, and disables native window resizing until unlocked; Clickthrough also disables resizing
+
+---
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.9
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
