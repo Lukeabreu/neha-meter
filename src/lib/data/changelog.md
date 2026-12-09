@@ -1,5 +1,20 @@
 <div class="rounded-md flex space-x-2 items-center">
   <div class="text-lg font-semibold text-white">
+    v0.1.11
+  </div>
+  <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
+    New
+  </div>
+</div>
+
+#### BUG FIXES
+
+- Locked Mode and Clickthrough now have permission to disable native window resizing, removing the remaining Windows resize frame until unlocked
+
+---
+
+<div class="rounded-md flex space-x-2 items-center">
+  <div class="text-lg font-semibold text-white">
     v0.1.10
   </div>
   <div class="bg-accent-500 px-2 font-medium rounded-md text-white">
