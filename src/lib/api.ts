@@ -361,7 +361,7 @@ export const onEncounterUpdate = (handler: (event: EncounterEvent) => void) =>
 const isRunning = (snapshot: NehaSnapshot) => snapshot.status === "active" && !snapshot.ended;
 
 // Fires without converting the snapshot, for listeners that only care that combat is happening.
-// The snapshot that closes an encounter arrives a minute after the last hit and is not combat.
+// The snapshot that closes an encounter arrives after its idle window and is not combat.
 export const onCombatActivity = (handler: () => void) =>
   listen<NehaSnapshot>("encounter-update", (event) => {
     if (!event.payload.ended) handler();

@@ -1,11 +1,11 @@
 //! Splits the stream of hits into encounters. A boss fight opens when the boss enters
 //! combat or takes its first hit, and closes when the boss dies, leaves combat, the party
-//! wipes, the map changes or the fight goes quiet. A kill stays on screen until the next
-//! boss fight; anything else is over after a quiet spell, and the next hit starts a fresh
-//! encounter. A training dummy opens an encounter like a boss but ends only like a common
-//! one, unless a dummy run is on: a run starts the meter over and ends the encounter by its
-//! own clock. A hit the target avoided and a heal are counted by the encounter under way
-//! and open or extend none.
+//! wipes, the map changes or the fight goes quiet. A live kill stays on screen until its
+//! result timeout or the next boss fight; anything else is over after a quiet spell, and
+//! the next hit starts a fresh encounter. A training dummy opens an encounter like a boss
+//! but ends only like a common one, unless a dummy run is on: a run starts the meter over
+//! and ends the encounter by its own clock. A hit the target avoided and a heal are counted
+//! by the encounter under way and open or extend none.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -830,16 +830,29 @@ impl Encounter {
     }
 
     /// The boss left the world. Dead, it is a kill the health frames did not report; alive,
-    /// it reset or went out of sight, and the fight ends as a try. The result of a kill stays
-    /// until the next boss fight. Returns false when the boss is not this fight's.
+    /// it reset or went out of sight, and the fight ends as a try. A common target's death
+    /// clears a live non-boss encounter, but never an add's boss encounter. Returns false
+    /// when the death does not change what the windows show.
     pub fn despawn(&mut self, id: u64, died: bool, timestamp_ms: u64) -> bool {
-        if died {
-            self.dead_bosses.insert(id);
-        }
         let current = self
             .boss
             .as_ref()
             .is_some_and(|boss| boss.id == id && !boss.dummy);
+        if died && current {
+            self.dead_bosses.insert(id);
+        }
+        if died
+            && self.origin == EncounterOrigin::Live
+            && self.boss.is_none()
+            && self
+                .meter
+                .events()
+                .iter()
+                .any(|event| event.target_id == id)
+        {
+            self.reset();
+            return true;
+        }
         if self.ended || !current {
             return false;
         }
@@ -858,10 +871,14 @@ impl Encounter {
         true
     }
 
-    /// Closes the running encounter after a quiet spell. Returns false when nothing the
-    /// windows show changed.
+    /// Closes the running encounter after a quiet spell. A live boss result clears when
+    /// its quiet timer expires. Returns false when nothing the windows show changed.
     pub fn end(&mut self) -> bool {
         if self.expire_run() {
+            return true;
+        }
+        if self.origin == EncounterOrigin::Live && self.cleared() {
+            self.reset();
             return true;
         }
         if self.ended {
@@ -1306,7 +1323,11 @@ mod tests {
         assert_eq!(saved.recv().unwrap(), (true, Some(0)));
         assert!(encounter.ended() && encounter.cleared());
         assert_eq!(encounter.boss().map(|boss| boss.hp), Some(0));
-        assert!(!encounter.end(), "a boss result has no idle timeout");
+        assert!(
+            encounter.end(),
+            "a live boss result clears after its idle timeout"
+        );
+        assert_eq!(encounter.snapshot(NOW_MS).status, MeterStatus::Idle);
     }
 
     #[test]
@@ -1396,6 +1417,50 @@ mod tests {
         assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
         assert!(!encounter.ended());
         assert_eq!(encounter.snapshot(NOW_MS).total_damage, 107);
+    }
+
+    #[test]
+    fn killed_boss_result_clears_after_idle_timeout() {
+        let mut encounter = killed(5_000);
+        assert_eq!(encounter.idle_window(), Duration::from_millis(IDLE_MS));
+
+        assert!(encounter.end());
+        assert_eq!(encounter.snapshot(NOW_MS).status, MeterStatus::Idle);
+        assert!(!encounter.cleared());
+        assert_eq!(encounter.boss(), None);
+    }
+
+    #[test]
+    fn normal_mob_death_clears_non_boss_encounter() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed(&mut encounter, 1_000, 100);
+
+        assert!(encounter.despawn(9_000, true, 2_000));
+        assert_eq!(encounter.snapshot(NOW_MS).status, MeterStatus::Idle);
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 0);
+        assert!(!encounter.ended());
+    }
+
+    #[test]
+    fn add_death_preserves_boss_encounter_and_damage() {
+        let mut encounter = Encounter::new(EncounterOrigin::Live);
+        feed_boss(&mut encounter, 1_000, 100, AULDOR);
+        feed(&mut encounter, 2_000, 7);
+
+        assert!(!encounter.despawn(9_000, true, 3_000));
+        assert_eq!(encounter.boss().map(|boss| boss.id), Some(AULDOR));
+        assert_eq!(encounter.snapshot(NOW_MS).total_damage, 107);
+        assert_eq!(encounter.snapshot(NOW_MS).total_boss_damage, 100);
+
+        assert_eq!(
+            feed_boss(&mut encounter, 4_000, 20, AULDOR),
+            Observed::Running
+        );
+        let snapshot = encounter.snapshot(NOW_MS);
+        assert_eq!(snapshot.started_at_ms, Some(1_000));
+        assert_eq!(snapshot.total_damage, 127);
+        assert_eq!(snapshot.total_boss_damage, 120);
+        assert!(!encounter.ended());
     }
 
     #[test]

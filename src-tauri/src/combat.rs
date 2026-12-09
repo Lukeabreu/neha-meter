@@ -47,7 +47,7 @@ pub enum FeedMessage {
         id: u64,
         hp: u64,
     },
-    /// The boss left the world; `died` when it had reached zero health.
+    /// An NPC left the world; `died` when it had reached zero health.
     BossDespawn {
         timestamp_ms: u64,
         id: u64,
@@ -363,12 +363,12 @@ impl CombatFeed {
                 CombatRecord::Health(health) => self.health(timestamp_ms, health, &mut hits),
                 CombatRecord::Party(party) => self.join(party),
                 CombatRecord::Despawn(despawn) => {
-                    if let Some(boss) = self.despawn(despawn) {
+                    if let Some(id) = self.despawn(despawn) {
                         self.emit(
                             &mut hits,
                             FeedMessage::BossDespawn {
                                 timestamp_ms,
-                                id: boss.id,
+                                id,
                                 died: despawn.died,
                             },
                         );
@@ -1057,8 +1057,8 @@ impl CombatFeed {
     }
 
     /// Forgets the actor, whose id the next spawn may give to something else. Returns the
-    /// boss it was.
-    fn despawn(&mut self, despawn: DespawnRecord) -> Option<Boss> {
+    /// id of a known NPC so the encounter can apply its death or disappearance.
+    fn despawn(&mut self, despawn: DespawnRecord) -> Option<u64> {
         let id = despawn.actor_id;
         // Its own character's identity only comes again with the next zone load.
         if self.local == Some(id) {
@@ -1067,7 +1067,7 @@ impl CombatFeed {
         }
         self.skill_classes.remove(&id);
         self.summons.remove(&id);
-        self.npcs.remove(&id);
+        let was_npc = self.npcs.remove(&id);
         self.npc_names.remove(&id);
         self.worn.remove(&id);
         if let Some(actor) = self.actors.remove(&id) {
@@ -1077,15 +1077,17 @@ impl CombatFeed {
                 despawn.died
             );
         }
-        let boss = self.bosses.remove(&id)?;
-        log::info!(
-            "combat: boss despawn actor={id} name={} hp={}/{} died={}",
-            boss.name,
-            boss.hp,
-            boss.max_hp,
-            despawn.died
-        );
-        Some(boss)
+        let boss = self.bosses.remove(&id);
+        if let Some(boss) = &boss {
+            log::info!(
+                "combat: boss despawn actor={id} name={} hp={}/{} died={}",
+                boss.name,
+                boss.hp,
+                boss.max_hp,
+                despawn.died
+            );
+        }
+        (was_npc || boss.is_some()).then_some(u64::from(id))
     }
 
     /// What a counted player gave to a player. Nothing for an amount of zero, which is
@@ -2940,6 +2942,22 @@ mod tests {
         feed.apply([despawn(9_001, true)]);
 
         assert!(events.0.try_recv().is_err());
+    }
+
+    #[test]
+    fn despawn_of_a_spawned_common_npc_is_sent() {
+        let (mut feed, events) = feed_counting_everyone();
+        feed.apply([spawn(9_001, 1, false), despawn(9_001, true)]);
+
+        let messages: Vec<FeedMessage> = events.0.try_iter().collect();
+        assert_eq!(
+            messages,
+            [FeedMessage::BossDespawn {
+                timestamp_ms: 16,
+                id: 9_001,
+                died: true,
+            }]
+        );
     }
 
     #[test]

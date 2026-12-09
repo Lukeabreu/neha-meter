@@ -273,24 +273,11 @@
   border-radius: 0;
 }
 
+.live-meter[data-locked="true"] .meter-header,
 .live-meter[data-locked="true"] .meter-footer {
-  border: 1px solid rgb(255 255 255 / 0.1) !important;
-  border-radius: 8px;
-  background:
-    linear-gradient(0deg, rgb(255 255 255 / 0.03), transparent),
-    rgb(12 12 22 / 0.28) !important;
-}
-
-.live-meter[data-locked="true"] .meter-header {
-  border: 1px solid color-mix(in oklab, var(--local-class-color) 32%, transparent) !important;
-  border-radius: 8px;
-  background:
-    radial-gradient(
-      58% 85% at 14% 50%,
-      color-mix(in oklab, var(--local-class-color) 30%, transparent),
-      transparent
-    ),
-    rgb(0 0 0 / 0.06) !important;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
   box-shadow: none !important;
 }
 

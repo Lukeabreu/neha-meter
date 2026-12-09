@@ -148,5 +148,5 @@
   style:height={enc.live ? rowHeight(settings.app.meter.barHeight) : undefined}
   class:shadow-md={shadow}
   class:hidden={healOnly}
-  style="--row-color: {entityState.color}; --row-alpha: {alpha}; width: {tweenedValue.current}%"
+  style="background-color: rgb(from {entityState.color} r g b / {alpha}); --row-color: {entityState.color}; --row-alpha: {alpha}; width: {tweenedValue.current}%"
 ></td>

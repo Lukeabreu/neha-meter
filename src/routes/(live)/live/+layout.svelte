@@ -6,9 +6,17 @@
   import { onClickthrough, setAlwaysOnTop } from "#lib/api.ts";
   import { setup } from "#lib/utils/setup.ts";
   import { onMount } from "svelte";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
   let { children }: { children?: import("svelte").Snippet } = $props();
   let meterLocked = $derived(misc.locked || misc.clickthrough);
+  const appWindow = getCurrentWebviewWindow();
+
+  $effect(() => {
+    void appWindow
+      .setResizable(!meterLocked)
+      .catch((error) => console.warn("set_resizable failed", error));
+  });
 
   onMount(() => {
     setup();

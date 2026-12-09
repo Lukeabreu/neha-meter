@@ -1245,7 +1245,7 @@ fn run_feed(
                 changed |= seen.changed;
                 applied += seen.applied;
             }
-            if hit_seen {
+            if hit_seen || (changed && encounter.cleared()) {
                 quiet_at = Some(Instant::now() + encounter.idle_window());
             }
             if (hit_seen || changed) && !paused {
@@ -1264,8 +1264,13 @@ fn run_feed(
         }
         thread::sleep(pace.min_interval);
     }
-    // No hit can follow a capture that is gone, so there is nothing to wait for.
-    if let Some(update) = end_encounter(state) {
+    // No hit can follow a capture that is gone, so a running encounter ends now. A finished
+    // result stays available to read and save; only its own quiet timer clears it.
+    let running = state
+        .encounter
+        .lock()
+        .is_ok_and(|encounter| !encounter.ended());
+    if running && let Some(update) = end_encounter(state) {
         emit(update);
     }
     applied
@@ -1889,6 +1894,36 @@ mod tests {
     }
 
     #[test]
+    fn live_kill_result_clears_after_quiet_timeout() {
+        let state = state(EncounterOrigin::Live, SOON);
+        let (sender, incoming) = mpsc::channel();
+        let (shown, seen_shown) = mpsc::channel();
+        let updates = thread::scope(|scope| {
+            scope.spawn(move || {
+                sender.send(boss_hit(1_000, 100, AULDOR)).unwrap();
+                sender.send(boss_health(1_000, 0)).unwrap();
+                while let Ok(status) = seen_shown.recv_timeout(Duration::from_millis(500)) {
+                    if status == MeterStatus::Idle {
+                        break;
+                    }
+                }
+            });
+            let mut updates = Vec::new();
+            run_feed(&state, &incoming, UNPACED, |update| {
+                let _ = shown.send(update.snapshot.status);
+                updates.push((update.snapshot.status, update.ended, update.cleared));
+            });
+            updates
+        });
+
+        assert_eq!(
+            updates.last(),
+            Some(&(MeterStatus::Idle, false, false)),
+            "updates: {updates:?}"
+        );
+    }
+
+    #[test]
     fn boss_that_despawns_dead_keeps_its_result_on_the_meter() {
         let state = state(EncounterOrigin::Replay, NEVER);
         let updates = burst(
@@ -2121,6 +2156,43 @@ mod tests {
         let mut updates = Vec::new();
         run_feed(state, &incoming, UNPACED, |update| updates.push(update));
         updates
+    }
+
+    #[test]
+    fn decoded_normal_npc_death_clears_the_live_meter() {
+        let state = state(EncounterOrigin::Live, NEVER);
+        let updates = decoded(
+            &state,
+            false,
+            vec![
+                identity(NEHA, "Neha", true),
+                (
+                    1,
+                    CombatRecord::Spawn(SpawnRecord {
+                        actor_id: 9_001,
+                        npc_code: 1,
+                        boss: false,
+                        hp: 100,
+                        max_hp: 100,
+                        owner: None,
+                        owner_id: None,
+                    }),
+                ),
+                damage(1_000, NEHA, 9_001, 100),
+                (
+                    1_001,
+                    CombatRecord::Despawn(neha_protocol::DespawnRecord {
+                        actor_id: 9_001,
+                        died: true,
+                    }),
+                ),
+            ],
+        );
+
+        let last = updates.last().unwrap();
+        assert_eq!(last.snapshot.status, MeterStatus::Idle);
+        assert_eq!(last.snapshot.total_damage, 0);
+        assert!(!last.ended);
     }
 
     fn shown_dummy(update: &MeterUpdate) -> Option<(u64, u64)> {
